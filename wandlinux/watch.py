@@ -88,6 +88,11 @@ def game_marker(appid: int | str, steam_root: str | os.PathLike | None = None) -
     return None
 
 
+def exe_marker(name: str) -> str:
+    """Marker matching a game by executable name (for non-Steam games / shortcuts)."""
+    return "/" + _norm(Path(name.replace("\\", "/")).name)
+
+
 def _matching(procs: list[tuple[int, tuple[str, ...]]], marker: str) -> list[int]:
     """PIDs of the game itself.
 
@@ -255,6 +260,7 @@ def spawn_watcher(
     steam_root: str | os.PathLike | None = None,
     python: str | None = None,
     launch_when_game_runs: bool = False,
+    marker: str | None = None,
 ) -> subprocess.Popen | None:
     """Start a detached watchdog, unless one is already running for ``appid``."""
     if watcher_running(appid):
@@ -272,6 +278,8 @@ def spawn_watcher(
         args += ["--steam-root", str(steam_root)]
     if launch_when_game_runs:
         args.append("--launch-when-game-runs")
+    if marker:
+        args += ["--marker", marker]
     return subprocess.Popen(
         args,
         start_new_session=True,
@@ -290,6 +298,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--grace", type=float, default=DEFAULT_GRACE)
     p.add_argument("--start-timeout", type=float, default=DEFAULT_START_TIMEOUT)
     p.add_argument("--launch-when-game-runs", action="store_true")
+    p.add_argument("--marker", help="game process marker (default: from appmanifest)")
     a = p.parse_args(argv)
     try:
         return watch(
@@ -300,6 +309,7 @@ def main(argv: list[str] | None = None) -> int:
             a.grace,
             a.start_timeout,
             launch_when_game_runs=a.launch_when_game_runs,
+            marker=a.marker,
         )
     except KeyboardInterrupt:
         return 130

@@ -55,3 +55,33 @@ class PrefixTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NonSteamPrefixTests(unittest.TestCase):
+    def test_resolve_direct_and_pfx_child(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as t:
+            direct = Path(t) / "default"
+            (direct / "drive_c").mkdir(parents=True)
+            self.assertEqual(prefix.resolve_wine_prefix(direct), direct)
+            nested = Path(t) / "cd"
+            (nested / "pfx/drive_c").mkdir(parents=True)
+            self.assertEqual(prefix.resolve_wine_prefix(nested), nested / "pfx")
+            with self.assertRaises(prefix.PrefixError):
+                prefix.resolve_wine_prefix(Path(t) / "nope")
+
+    def test_proton_for_prefix_reads_config_info(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as t:
+            proton = Path(t) / "Proton X"
+            (proton / "files/share/fonts").mkdir(parents=True)
+            pfx = Path(t) / "default"
+            (pfx / "drive_c").mkdir(parents=True)
+            (pfx / "config_info").write_text(f"v1\n{proton}/files/share/fonts/\n")
+            self.assertEqual(prefix.proton_for_prefix(pfx), proton)
+            (pfx / "config_info").write_text("v1\n")
+            self.assertIsNone(prefix.proton_for_prefix(pfx))

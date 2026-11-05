@@ -76,6 +76,71 @@ def build_command(appid: str | int, wemod_exe: Path, extra_args: list[str]) -> l
     return ["protontricks-launch", "--appid", str(appid), str(wemod_exe), *args]
 
 
+def _spawn(cmd: list[str], env: dict[str, str], grace_seconds: float) -> subprocess.Popen:
+    try:
+        proc = subprocess.Popen(cmd, start_new_session=True, env=env)
+    except OSError as e:
+        raise LaunchError(f"could not start {cmd[0]}: {e}") from e
+    if grace_seconds > 0:
+        try:
+            proc.wait(timeout=grace_seconds)
+        except subprocess.TimeoutExpired:
+            return proc
+        if proc.returncode:
+            raise LaunchError(
+                f"WeMod exited immediately (code {proc.returncode}); "
+                "check the Proton prefix and the launcher output"
+            )
+    return proc
+
+
+def build_umu_command(wemod_exe: Path, extra_args: list[str]) -> list[str]:
+    args = list(extra_args)
+    for flag in DEFAULT_CHROMIUM_ARGS:
+        if flag not in args:
+            args.append(flag)
+    return ["umu-run", str(wemod_exe), *args]
+
+
+def umu_env(
+    wine_prefix: Path,
+    proton: Path,
+    wemod_exe: Path,
+    gameid: str | None = None,
+    env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Environment for ``umu-run`` joining a standalone (non-Steam) Proton prefix."""
+    out = launch_env(wemod_exe, env)
+    out["WINEPREFIX"] = str(wine_prefix)
+    out["PROTONPATH"] = str(proton)
+    # umu's default verb, waitforexitandrun, waits for the prefix's running wineserver
+    # (the game) to exit before starting; `run` joins it immediately.
+    out.setdefault("PROTON_VERB", "run")
+    if gameid:
+        out["GAMEID"] = gameid
+    return out
+
+
+def launch_wemod_umu(
+    wine_prefix: Path,
+    proton: Path,
+    wemod_exe: Path,
+    extra_args: list[str] | None = None,
+    gameid: str | None = None,
+    grace_seconds: float = DEFAULT_GRACE_SECONDS,
+) -> subprocess.Popen:
+    """Start WeMod in a non-Steam Proton prefix through ``umu-run`` (same Proton as the game)."""
+    if shutil.which("umu-run") is None:
+        raise LaunchError("umu-run not found on PATH (install umu-launcher)")
+    if not Path(wemod_exe).is_file():
+        raise LaunchError(f"WeMod.exe not found: {wemod_exe} (run `wandlinux setup`)")
+    return _spawn(
+        build_umu_command(wemod_exe, extra_args or []),
+        umu_env(wine_prefix, proton, wemod_exe, gameid),
+        grace_seconds,
+    )
+
+
 def launch_wemod(
     appid: str | int,
     wemod_exe: Path,
@@ -93,22 +158,8 @@ def launch_wemod(
         raise LaunchError("protontricks-launch not found on PATH (install protontricks)")
     if not Path(wemod_exe).is_file():
         raise LaunchError(f"WeMod.exe not found: {wemod_exe} (run `wandlinux setup`)")
-    try:
-        proc = subprocess.Popen(
-            build_command(appid, wemod_exe, extra_args or []),
-            start_new_session=True,
-            env=launch_env(wemod_exe),
-        )
-    except OSError as e:
-        raise LaunchError(f"could not start protontricks-launch: {e}") from e
-    if grace_seconds > 0:
-        try:
-            proc.wait(timeout=grace_seconds)
-        except subprocess.TimeoutExpired:
-            return proc
-        if proc.returncode:
-            raise LaunchError(
-                f"WeMod exited immediately (code {proc.returncode}); "
-                "check the Proton prefix and protontricks output"
-            )
-    return proc
+    return _spawn(
+        build_command(appid, wemod_exe, extra_args or []),
+        launch_env(wemod_exe),
+        grace_seconds,
+    )

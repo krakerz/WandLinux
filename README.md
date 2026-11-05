@@ -116,6 +116,33 @@ all games. An existing real directory is moved into the shared dir (or kept as
 `WeMod.wandlinux-bak` if the shared dir is already populated). Disable with
 `--no-shared-login`.
 
+## Non-Steam games
+
+**Steam shortcuts** (a non-Steam game added to Steam) have their own Proton
+prefix and appid, so they work with `attach`. List the appids with
+`protontricks -l`, then:
+
+    wandlinux attach --appid <shortcut appid> --game-exe Game.exe
+
+**Standalone Proton/umu prefixes** (for example a shared `~/Games/default`
+prefix) are attached with `--prefix` and no `--appid`:
+
+    wandlinux attach --prefix ~/Games/default --game-exe Game.exe
+    wandlinux attach --prefix ~/Games/default --proton ~/.local/share/Steam/compatibilitytools.d/GE-Proton10-1 \
+        --game-exe Game.exe [--gameid umu-12345]
+
+- Needs `umu-run` on `PATH`; WeMod is started with `umu-run <WeMod.exe>` and
+  `WINEPREFIX`/`PROTONPATH`/`GAMEID` set.
+- Proton is read from the prefix's `config_info` file; pass `--proton PATH` if
+  it is missing. `--gameid` is optional (umu's default is used otherwise).
+- Run the game first through the same prefix and the same Proton, so WeMod
+  joins its wineserver and can see the game.
+- `--game-exe NAME.exe` enables auto-quit: the watcher looks for a process by
+  that name. Without it WeMod stays open after the game exits. `--game-exe`
+  also works with `--appid` (and with `steam`) for Steam shortcuts.
+- Plain-Wine prefixes (Lutris, Heroic or Bottles using Wine rather than
+  Proton) are not supported.
+
 ## WeMod/Wand 12.x status
 
 12.x builds (`Wand.exe`) are detected and launched, and the same `mscorlib` patch

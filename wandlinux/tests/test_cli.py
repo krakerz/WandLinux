@@ -141,6 +141,60 @@ class CliTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn("boom", err)
 
+    def _umu_prefix(self, root: Path) -> Path:
+        pfx = root / "game"
+        (pfx / "drive_c").mkdir(parents=True)
+        for rel in patch.RELATIVE_TARGETS:
+            p = pfx / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(fake_dll())
+        return pfx
+
+    def _attach_umu(self, argv: list[str]):
+        exe = Path("/nonexistent/WeMod.exe")
+        with mock.patch.object(cli, "_wemod_exe", return_value=exe):
+            return run_cli(["attach", "--dry-run", "--no-shared-login", *argv])
+
+    def test_attach_needs_appid_or_prefix(self):
+        rc, _out, err = run_cli(["attach", "--dry-run"])
+        self.assertEqual(rc, 2)
+        self.assertIn("--prefix", err)
+
+    def test_attach_prefix_with_proton_dry_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            pfx = self._umu_prefix(root)
+            proton = root / "proton"
+            proton.mkdir()
+            rc, out, _ = self._attach_umu(
+                ["--prefix", str(pfx), "--proton", str(proton)]
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("umu-run", out)
+            self.assertIn("PROTONPATH", out)
+            self.assertIn(str(proton), out)
+            self.assertIn("[dry-run] not launching", out)
+
+    def test_attach_prefix_without_proton_errors(self):
+        with tempfile.TemporaryDirectory() as d:
+            pfx = self._umu_prefix(Path(d))
+            rc, _out, err = self._attach_umu(["--prefix", str(pfx)])
+            self.assertEqual(rc, 2)
+            self.assertIn("--proton", err)
+
+    def test_attach_prefix_autodetects_proton(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            pfx = self._umu_prefix(root)
+            proton = root / "GE-Proton"
+            proton.mkdir()
+            (pfx / "config_info").write_text(
+                f"1234\n{proton}/files/share/fonts/\n"
+            )
+            rc, out, _ = self._attach_umu(["--prefix", str(pfx)])
+            self.assertEqual(rc, 0)
+            self.assertIn(f"PROTONPATH={proton}", out)
+
     def test_setup_from_dir(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

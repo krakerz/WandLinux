@@ -104,3 +104,35 @@ def from_steam_env(env: dict[str, str] | None = None) -> tuple[str, Path]:
     if not appid:
         raise PrefixError("appid unknown: SteamAppId/STEAM_COMPAT_APP_ID not set")
     return appid, validate_prefix(cdir / "pfx")
+
+
+def resolve_wine_prefix(path: str | os.PathLike) -> Path:
+    """Directory holding ``drive_c``: ``path`` itself, or its ``pfx`` child (Proton layout)."""
+    p = Path(path).expanduser()
+    for cand in (p, p / "pfx"):
+        if (cand / "drive_c").is_dir():
+            return cand
+    raise PrefixError(f"not a Wine prefix (no drive_c): {p}")
+
+
+def proton_for_prefix(wine_prefix: Path) -> Path | None:
+    """Proton directory that created the prefix, read from its ``config_info`` file.
+
+    Proton/umu write ``config_info`` next to (or inside) the prefix; its second line is
+    ``<proton>/files/share/fonts/``. Returns ``<proton>`` or None when unknown.
+    """
+    for base in (wine_prefix, wine_prefix.parent):
+        info = base / "config_info"
+        try:
+            lines = info.read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        if len(lines) < 2:
+            continue
+        marker = "/files/"
+        line = lines[1].strip()
+        if marker in line:
+            cand = Path(line[: line.index(marker)])
+            if cand.is_dir():
+                return cand
+    return None

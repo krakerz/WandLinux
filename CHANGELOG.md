@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-11-05
+
+### Added
+
+- **Non-Steam game support.** `attach --prefix PATH` without `--appid` patches
+  a standalone Proton/umu prefix and starts WeMod through `umu-run`. Proton is
+  detected from the prefix's `config_info`, or given with `--proton PATH`;
+  `--gameid` sets the umu `GAMEID`.
+- WeMod is started with `PROTON_VERB=run` for non-Steam prefixes: umu's default
+  `waitforexitandrun` waited for the running game to exit before starting it.
+- `--game-exe NAME.exe` for `attach` and `steam`: auto-quit by process name,
+  needed for non-Steam games and Steam shortcuts.
+
 ## [0.4.0] - 2026-11-05
 
 ### Added

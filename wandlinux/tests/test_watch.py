@@ -253,3 +253,14 @@ class SpawnWatcher(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExeMarker(unittest.TestCase):
+    def test_marker_matches_game_by_name(self):
+        marker = watch.exe_marker("Game.exe")
+        game = proc(10, r"C:\Games\Cool\Game.exe")
+        other = proc(11, r"C:\Games\Cool\Launcher.exe")
+        self.assertEqual(watch._matching([game, other], marker), [10])
+
+    def test_marker_strips_directories_and_case(self):
+        self.assertEqual(watch.exe_marker("C:\\X\\GAME.EXE"), "/game.exe")

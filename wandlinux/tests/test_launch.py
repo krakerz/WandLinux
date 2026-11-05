@@ -161,3 +161,30 @@ class LaunchEnvTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             env = launch.launch_env(self._dir(t, True), {"WANDLINUX_D3D": "dxvk"})
             self.assertNotIn("WINEDLLOVERRIDES", env)
+
+
+class UmuLaunchTests(unittest.TestCase):
+    def test_build_umu_command(self):
+        cmd = launch.build_umu_command(Path("/w/WeMod.exe"), ["--foo"])
+        self.assertEqual(cmd, ["umu-run", "/w/WeMod.exe", "--foo", "--no-sandbox"])
+
+    def test_umu_env(self):
+        with tempfile.TemporaryDirectory() as t:
+            exe = Path(t) / "WeMod.exe"
+            exe.write_bytes(b"MZ")
+            env = launch.umu_env(
+                Path("/g/default"), Path("/p/Proton"), exe, "umu-1", {"LD_PRELOAD": "x", "A": "b"}
+            )
+            self.assertEqual(env["WINEPREFIX"], "/g/default")
+            self.assertEqual(env["PROTONPATH"], "/p/Proton")
+            self.assertEqual(env["GAMEID"], "umu-1")
+            self.assertNotIn("LD_PRELOAD", env)
+            self.assertEqual(env["A"], "b")
+            self.assertEqual(env["PROTON_VERB"], "run")
+            kept = launch.umu_env(Path("/g"), Path("/p"), exe, None, {"PROTON_VERB": "runinprefix"})
+            self.assertEqual(kept["PROTON_VERB"], "runinprefix")
+
+    def test_missing_umu_run(self):
+        with mock.patch("wandlinux.launch.shutil.which", return_value=None):
+            with self.assertRaises(launch.LaunchError):
+                launch.launch_wemod_umu(Path("/g"), Path("/p"), Path("/x/WeMod.exe"))

@@ -50,10 +50,21 @@ def build_parser() -> argparse.ArgumentParser:
             action="store_true",
             help="keep WeMod running after the game exits (default: close it)",
         )
+        sp.add_argument(
+            "--game-exe",
+            help="game executable name (e.g. Game.exe) used to detect when the game "
+            "exits; needed for auto-quit with non-Steam games",
+        )
 
     a = sub.add_parser("attach", parents=[common], help="[mode 2] patch + launch WeMod into a running game's prefix")
-    prefix_opts(a)
+    prefix_opts(a, appid_required=False)
     shared_opts(a)
+    a.add_argument(
+        "--proton",
+        help="non-Steam (--prefix without --appid): Proton dir to use "
+        "(default: the one that created the prefix)",
+    )
+    a.add_argument("--gameid", help="non-Steam: GAMEID passed to umu-run (default: umu's default)")
     a.add_argument("extra", nargs="*", help="extra chromium args after --")
 
     st = sub.add_parser("steam", parents=[common], help="[mode 1] Steam launch wrapper: wandlinux steam -- %%command%%")
@@ -88,7 +99,15 @@ def _wemod_exe(d: str | None) -> Path:
     return extract.main_exe(_shared_dir(d))
 
 
-def _prepare(appid, pfx: Path, args, extra: list[str], dry: bool, defer: bool = False) -> int:
+def _prepare(
+    appid,
+    pfx: Path,
+    args,
+    extra: list[str],
+    dry: bool,
+    defer: bool = False,
+    umu: tuple[Path, str | None] | None = None,
+) -> int:
     print(f"[1/4] prefix: {pfx} (appid {appid})")
     print("[2/4] patching mscorlib version")
     if not _report(patch.patch_prefix(pfx, dry)):
@@ -100,23 +119,38 @@ def _prepare(appid, pfx: Path, args, extra: list[str], dry: bool, defer: bool = 
         print("[3/4] shared login: disabled")
     else:
         print("[3/4] shared login: " + userdata.link_userdata(pfx, dry_run=dry, app_dir=app_dir))
-    cmd = launch.build_command(appid, exe, extra)
+    cmd = launch.build_umu_command(exe, extra) if umu else launch.build_command(appid, exe, extra)
     print("[4/4] launch: " + " ".join(cmd))
+    if umu:
+        print(f"  umu: WINEPREFIX={pfx} PROTONPATH={umu[0]}")
+    game_exe = getattr(args, "game_exe", None)
+    marker = watch.exe_marker(game_exe) if game_exe else None
     if dry:
         print("  [dry-run] not launching")
         return 0
     if defer:
         # Steam mode: the watcher starts WeMod once the game is running.
         watch.spawn_watcher(
-            appid, exe, getattr(args, "steam_root", None), launch_when_game_runs=True
+            appid,
+            exe,
+            getattr(args, "steam_root", None),
+            launch_when_game_runs=True,
+            marker=marker,
         )
         print("  WeMod will start once the game is running")
         return 0
-    launch.launch_wemod(appid, exe, extra)
+    if umu:
+        launch.launch_wemod_umu(pfx, umu[0], exe, extra, umu[1])
+    else:
+        launch.launch_wemod(appid, exe, extra)
     if getattr(args, "no_autoquit", False):
         print("  auto-quit: disabled")
+    elif umu and not marker:
+        print("  auto-quit: off (non-Steam game: pass --game-exe NAME.exe to enable)")
     else:
-        spawned = watch.spawn_watcher(appid, exe, getattr(args, "steam_root", None))
+        spawned = watch.spawn_watcher(
+            appid, exe, getattr(args, "steam_root", None), marker=marker
+        )
         print(
             "  auto-quit: WeMod closes when the game exits"
             if spawned
@@ -146,8 +180,25 @@ def cmd_setup(args) -> int:
 
 
 def cmd_attach(args, extra) -> int:
-    pfx = prefix.find_prefix(args.appid, args.steam_root, args.prefix)
-    return _prepare(args.appid, pfx, args, extra, args.dry_run)
+    if args.appid:
+        pfx = prefix.find_prefix(args.appid, args.steam_root, args.prefix)
+        return _prepare(args.appid, pfx, args, extra, args.dry_run)
+    if not args.prefix:
+        print(
+            "error: attach needs --appid N (Steam game) or --prefix PATH (non-Steam game)",
+            file=sys.stderr,
+        )
+        return 2
+    wine_pfx = prefix.resolve_wine_prefix(args.prefix)
+    proton = Path(args.proton).expanduser() if args.proton else prefix.proton_for_prefix(wine_pfx)
+    if not proton or not proton.is_dir():
+        print(
+            "error: could not detect the Proton used by this prefix; pass --proton PATH",
+            file=sys.stderr,
+        )
+        return 2
+    key = "umu-" + "".join(c if c.isalnum() else "_" for c in wine_pfx.parent.name + wine_pfx.name)
+    return _prepare(key, wine_pfx, args, extra, args.dry_run, umu=(proton, args.gameid))
 
 
 def cmd_steam(args, game: list[str]) -> int:
