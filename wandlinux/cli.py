@@ -1,0 +1,203 @@
+"""Command line interface."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from . import __version__, extract, launch, patch, prefix, userdata, watch
+
+
+def _split_dashdash(argv: list[str]) -> tuple[list[str], list[str]]:
+    if "--" in argv:
+        i = argv.index("--")
+        return argv[:i], argv[i + 1 :]
+    return argv, []
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="wandlinux", description="Run genuine WeMod in a Proton prefix (wine-mono)."
+    )
+    p.add_argument("--version", action="version", version=f"wandlinux {__version__}")
+    p.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--dry-run", action="store_true", default=argparse.SUPPRESS,
+        help="print the plan, change nothing",
+    )
+
+    s = sub.add_parser("setup", parents=[common], help="prepare the shared WeMod build")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--from-dir", help="pre-extracted WeMod/Wand dir, 11.x or 12.x (supported path)")
+    g.add_argument("--installer", help="Squirrel installer .exe (best effort)")
+    s.add_argument("--dir", help="shared dir (default: $XDG_DATA_HOME/wandlinux/<wand|wemod>-<version>)")
+    s.add_argument("--force", action="store_true")
+
+    def prefix_opts(sp: argparse.ArgumentParser, appid_required: bool = True) -> None:
+        sp.add_argument("--appid", required=appid_required)
+        sp.add_argument("--prefix", help="explicit prefix path (bypass discovery)")
+        sp.add_argument("--steam-root")
+
+    def shared_opts(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--dir", help="shared WeMod/Wand dir (default: newest installed)")
+        sp.add_argument("--no-shared-login", action="store_true")
+        sp.add_argument(
+            "--no-autoquit",
+            action="store_true",
+            help="keep WeMod running after the game exits (default: close it)",
+        )
+
+    a = sub.add_parser("attach", parents=[common], help="[mode 2] patch + launch WeMod into a running game's prefix")
+    prefix_opts(a)
+    shared_opts(a)
+    a.add_argument("extra", nargs="*", help="extra chromium args after --")
+
+    st = sub.add_parser("steam", parents=[common], help="[mode 1] Steam launch wrapper: wandlinux steam -- %%command%%")
+    prefix_opts(st, appid_required=False)
+    shared_opts(st)
+    st.add_argument(
+        "--strict",
+        action="store_true",
+        help="abort instead of starting the game when WeMod setup fails",
+    )
+    st.add_argument("command", nargs="*", help="game command after --")
+
+    for name, hlp in (("patch", "patch mscorlib only"), ("unpatch", "restore mscorlib backups")):
+        sp = sub.add_parser(name, help=hlp, parents=[common])
+        prefix_opts(sp)
+    return p
+
+
+def _report(results: list[patch.Result]) -> bool:
+    ok = False
+    for r in results:
+        print(f"  mscorlib [{r.status}] {r.path}: {r.message}")
+        ok = ok or r.status in ("patched", "already-ok", "restored")
+    return ok
+
+
+def _shared_dir(d: str | None) -> Path:
+    return Path(d).expanduser() if d else extract.find_shared_dir()
+
+
+def _wemod_exe(d: str | None) -> Path:
+    return extract.main_exe(_shared_dir(d))
+
+
+def _prepare(appid, pfx: Path, args, extra: list[str], dry: bool, defer: bool = False) -> int:
+    print(f"[1/4] prefix: {pfx} (appid {appid})")
+    print("[2/4] patching mscorlib version")
+    if not _report(patch.patch_prefix(pfx, dry)):
+        print("error: no mscorlib.dll could be patched or verified", file=sys.stderr)
+        return 1
+    exe = _wemod_exe(args.dir)
+    app_dir = "Wand" if extract.detect_flavor(exe.parent) == "wand" else "WeMod"
+    if args.no_shared_login:
+        print("[3/4] shared login: disabled")
+    else:
+        print("[3/4] shared login: " + userdata.link_userdata(pfx, dry_run=dry, app_dir=app_dir))
+    cmd = launch.build_command(appid, exe, extra)
+    print("[4/4] launch: " + " ".join(cmd))
+    if dry:
+        print("  [dry-run] not launching")
+        return 0
+    if defer:
+        # Steam mode: the watcher starts WeMod once the game is running.
+        watch.spawn_watcher(
+            appid, exe, getattr(args, "steam_root", None), launch_when_game_runs=True
+        )
+        print("  WeMod will start once the game is running")
+        return 0
+    launch.launch_wemod(appid, exe, extra)
+    if getattr(args, "no_autoquit", False):
+        print("  auto-quit: disabled")
+    else:
+        spawned = watch.spawn_watcher(appid, exe, getattr(args, "steam_root", None))
+        print(
+            "  auto-quit: WeMod closes when the game exits"
+            if spawned
+            else "  auto-quit: watcher already running"
+        )
+    return 0
+
+
+def cmd_setup(args) -> int:
+    if args.dir:
+        dest = Path(args.dir).expanduser()
+    elif args.from_dir:
+        src = Path(args.from_dir).expanduser()
+        dest = extract.data_home() / extract.shared_dir_name(src)
+    else:
+        dest = None  # installer: named from the extracted build
+    if args.from_dir:
+        msg = extract.from_dir(Path(args.from_dir), dest, args.force, args.dry_run)
+    else:
+        inst = Path(args.installer)
+        if dest is None:
+            msg = extract.from_installer_auto(inst, args.force, args.dry_run)
+        else:
+            msg = extract.from_installer(inst, dest, args.force, args.dry_run)
+    print(msg)
+    return 0
+
+
+def cmd_attach(args, extra) -> int:
+    pfx = prefix.find_prefix(args.appid, args.steam_root, args.prefix)
+    return _prepare(args.appid, pfx, args, extra, args.dry_run)
+
+
+def cmd_steam(args, game: list[str]) -> int:
+    if not game:
+        print("error: no game command given (use: wandlinux steam -- %command%)", file=sys.stderr)
+        return 2
+    try:
+        if args.appid:
+            pfx = prefix.find_prefix(args.appid, args.steam_root, args.prefix)
+            appid = args.appid
+        else:
+            appid, pfx = prefix.from_steam_env()
+        rc = _prepare(appid, pfx, args, [], args.dry_run, defer=True)
+    except launch.LaunchError as e:
+        print(f"warning: WeMod launch failed; starting game anyway ({e})", file=sys.stderr)
+        rc = 0
+    except prefix.PrefixError as e:
+        print(f"warning: {e}; starting game anyway", file=sys.stderr)
+        rc = 0
+    if rc and args.strict:
+        print("error: WeMod setup failed; not starting the game (--strict)", file=sys.stderr)
+        return rc
+    if rc:
+        print("warning: WeMod setup failed; starting game anyway", file=sys.stderr)
+    if args.dry_run:
+        print("  [dry-run] would exec: " + " ".join(game))
+        return 0
+    os.execvp(game[0], game)
+    return 0  # unreachable
+
+
+def cmd_patch(args, undo: bool) -> int:
+    pfx = prefix.find_prefix(args.appid, args.steam_root, args.prefix)
+    fn = patch.unpatch_prefix if undo else patch.patch_prefix
+    return 0 if _report(fn(pfx, args.dry_run)) else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    own, tail = _split_dashdash(argv)
+    parser = build_parser()
+    args = parser.parse_args(own)  # exits 0 for -h/--version, 2 on usage error
+    try:
+        if args.cmd == "setup":
+            return cmd_setup(args)
+        if args.cmd == "attach":
+            return cmd_attach(args, list(args.extra) + tail)
+        if args.cmd == "steam":
+            return cmd_steam(args, list(args.command) + tail)
+        return cmd_patch(args, args.cmd == "unpatch")
+    except (prefix.PrefixError, extract.ExtractError, launch.LaunchError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1

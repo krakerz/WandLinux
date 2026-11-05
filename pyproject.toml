@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wandlinux"
+dynamic = ["version"]
+description = "Run genuine WeMod 11.6 in a game's Proton prefix using wine-mono."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["wemod", "proton", "steam", "linux", "wine", "trainer"]
+classifiers = [
+    "Environment :: Console",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Games/Entertainment",
+    "Topic :: Utilities",
+]
+
+[project.scripts]
+wandlinux = "wandlinux.cli:main"
+
+[tool.setuptools]
+packages = ["wandlinux"]
+
+[tool.setuptools.dynamic]
+version = {attr = "wandlinux.__version__"}

@@ -1,0 +1,233 @@
+import contextlib
+import io
+import os
+import struct
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from wandlinux import cli, launch, patch
+
+
+def fake_dll(ms: int = 0x00040000, ls: int = 1) -> bytes:
+    """A minimal file carrying a VS_FIXEDFILEINFO block (4.0.0.1 by default)."""
+    return (
+        b"MZ"
+        + b"\x00" * 300
+        + patch.SIGNATURE
+        + b"\x00\x00\x01\x00"
+        + struct.pack("<IIII", ms, ls, ms, ls)
+        + b"\xAA" * 300
+    )
+
+
+def make_prefix(root: Path, appid: int = 42, dll: bool = True):
+    cd = root / "steamapps/compatdata" / str(appid)
+    pfx = cd / "pfx"
+    for rel in patch.RELATIVE_TARGETS:
+        p = pfx / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if dll:
+            p.write_bytes(fake_dll())
+    (cd / "version").write_text("x")
+    return cd, pfx
+
+
+def run_cli(argv: list[str]) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = cli.main(argv)
+    return rc, out.getvalue(), err.getvalue()
+
+
+class CliTests(unittest.TestCase):
+    def test_version(self):
+        with self.assertRaises(SystemExit) as cm:
+            with contextlib.redirect_stdout(io.StringIO()):
+                cli.main(["--version"])
+        self.assertEqual(cm.exception.code, 0)
+
+    def test_usage_error(self):
+        with self.assertRaises(SystemExit) as cm:
+            with contextlib.redirect_stderr(io.StringIO()):
+                cli.main([])
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_patch_then_unpatch(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            _cd, pfx = make_prefix(root)
+            args = ["--appid", "42", "--steam-root", str(root)]
+            rc, out, _ = run_cli(["patch", *args])
+            self.assertEqual(rc, 0)
+            self.assertIn("[patched]", out)
+            for rel in patch.RELATIVE_TARGETS:
+                p = pfx / rel
+                self.assertEqual(patch.read_version(p.read_bytes()), (4, 8, 4084, 0))
+                self.assertTrue(p.with_name(p.name + ".wandlinux-bak").is_file())
+            rc, out, _ = run_cli(["unpatch", *args])
+            self.assertEqual(rc, 0)
+            self.assertIn("[restored]", out)
+            for rel in patch.RELATIVE_TARGETS:
+                p = pfx / rel
+                self.assertEqual(patch.read_version(p.read_bytes()), (4, 0, 0, 1))
+
+    def test_patch_missing_prefix(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc, _out, err = run_cli(
+                ["patch", "--appid", "99", "--steam-root", d]
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("no prefix", err)
+
+    def test_attach_dry_run_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            _cd, pfx = make_prefix(root)
+            rc, out, _ = run_cli(
+                [
+                    "--dry-run",
+                    "attach",
+                    "--appid",
+                    "42",
+                    "--steam-root",
+                    str(root),
+                    "--no-shared-login",
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("[dry-run] not launching", out)
+            for rel in patch.RELATIVE_TARGETS:
+                p = pfx / rel
+                self.assertEqual(patch.read_version(p.read_bytes()), (4, 0, 0, 1))
+
+    def test_attach_subcommand_dry_run_and_shared_login(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            make_prefix(root)
+            rc, out, _ = run_cli(
+                [
+                    "attach",
+                    "--dry-run",
+                    "--appid",
+                    "42",
+                    "--steam-root",
+                    str(root),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("shared login: [dry-run]", out)
+
+    def test_attach_launch_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            make_prefix(root)
+            with mock.patch(
+                "wandlinux.launch.launch_wemod",
+                side_effect=launch.LaunchError("boom"),
+            ):
+                rc, _out, err = run_cli(
+                    [
+                        "attach",
+                        "--appid",
+                        "42",
+                        "--steam-root",
+                        str(root),
+                        "--no-shared-login",
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            self.assertIn("boom", err)
+
+    def test_setup_from_dir(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            src = root / "src"
+            (src / "resources").mkdir(parents=True)
+            (src / "WeMod.exe").write_bytes(b"MZ")
+            (src / "resources/app.asar").write_bytes(b"asar")
+            dest = root / "shared"
+            rc, out, _ = run_cli(
+                ["setup", "--from-dir", str(src), "--dir", str(dest)]
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("copied", out)
+            self.assertTrue((dest / "WeMod.exe").is_file())
+
+    def test_setup_dry_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            src = root / "src"
+            (src / "resources").mkdir(parents=True)
+            (src / "WeMod.exe").write_bytes(b"MZ")
+            (src / "resources/app.asar").write_bytes(b"asar")
+            dest = root / "shared"
+            rc, out, _ = run_cli(
+                ["--dry-run", "setup", "--from-dir", str(src), "--dir", str(dest)]
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("[dry-run]", out)
+            self.assertFalse(dest.exists())
+
+    def test_setup_missing_installer(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc, _out, err = run_cli(
+                ["setup", "--installer", str(Path(d) / "nope.exe")]
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("installer not found", err)
+
+    def test_steam_without_command(self):
+        rc, _out, err = run_cli(["steam"])
+        self.assertEqual(rc, 2)
+        self.assertIn("no game command", err)
+
+    def test_steam_env_missing(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            rc, out, err = run_cli(["--dry-run", "steam", "--", "game"])
+        self.assertEqual(rc, 0)
+        self.assertIn("starting game anyway", err)
+        self.assertIn("would exec: game", out)
+
+    def test_steam_dry_run_ok(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cd, _pfx = make_prefix(root)
+            with mock.patch.dict(
+                os.environ, {"STEAM_COMPAT_DATA_PATH": str(cd)}
+            ):
+                rc, out, _ = run_cli(
+                    ["--dry-run", "steam", "--", "game.exe", "--flag"]
+                )
+            self.assertEqual(rc, 0)
+            self.assertIn("would exec: game.exe --flag", out)
+
+    def test_steam_strict_aborts_on_setup_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cd, _pfx = make_prefix(root, dll=False)
+            env = {"STEAM_COMPAT_DATA_PATH": str(cd)}
+            with mock.patch.dict(os.environ, env):
+                rc, _out, err = run_cli(
+                    ["--dry-run", "steam", "--strict", "--", "game"]
+                )
+            self.assertEqual(rc, 1)
+            self.assertIn("--strict", err)
+            with mock.patch.dict(os.environ, env):
+                rc, _out, err = run_cli(["--dry-run", "steam", "--", "game"])
+            self.assertEqual(rc, 0)
+            self.assertIn("starting game anyway", err)
+
+    def test_bin_wrapper_version(self):
+        script = Path(__file__).resolve().parents[2] / "bin/wandlinux"
+        proc = subprocess.run(
+            ["sh", str(script), "--version"], capture_output=True, text=True
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("wandlinux", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

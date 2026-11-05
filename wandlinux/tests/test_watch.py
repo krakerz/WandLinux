@@ -1,0 +1,255 @@
+import signal
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from wandlinux import watch
+
+WEMOD_EXE = Path("/opt/wemod/WeMod.exe")
+GAME_EXE = r"S:\steamapps\common\Dave the Diver\DaveTheDiver.exe"
+REAPER = (
+    "/home/x/Steam/ubuntu12_32/reaper",
+    "SteamLaunch",
+    "AppId=1",
+    "--",
+    "/media/lib/steamapps/common/Dave the Diver/DaveTheDiver.exe",
+)
+
+
+def make_steam_root(root: Path, appid: int = 42, installdir: str = "Dave the Diver") -> Path:
+    (root / "steamapps").mkdir(parents=True)
+    (root / "steamapps" / f"appmanifest_{appid}.acf").write_text(
+        '"AppState"\n{\n\t"appid"\t\t"%s"\n\t"installdir"\t\t"%s"\n}\n' % (appid, installdir)
+    )
+    return root
+
+
+def proc(pid: int, *argv: str) -> tuple[int, tuple[str, ...]]:
+    """A fake /proc entry: explicit argv tokens, like the kernel reports them."""
+    return (pid, tuple(argv))
+
+
+class WatchHelpers(unittest.TestCase):
+    def test_game_marker_from_appmanifest(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = make_steam_root(Path(d))
+            self.assertEqual(
+                watch.game_marker(42, root), "/steamapps/common/dave the diver"
+            )
+
+    def test_game_marker_missing_manifest(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(watch.game_marker(99, Path(d)))
+
+    def test_game_marker_no_steam_root(self):
+        with mock.patch("wandlinux.prefix.find_steam_root", side_effect=watch.prefix.PrefixError("x")):
+            self.assertIsNone(watch.game_marker(42))
+
+    def test_wemod_pids_matches_app_binaries_only(self):
+        procs = [
+            proc(1, r"Z:\opt\wemod\WeMod.exe", "--disable-gpu"),
+            proc(2, r"Z:\opt\wemod\WeMod.exe", "--type=gpu-process"),
+            proc(3, r"Z:\opt\wemod\WeModAuxiliaryService.exe"),
+            proc(4, r"Z:\opt\wemod\resources\app.asar.unpacked\capture.exe"),
+            proc(5, r"Z:\other\WeMod.exe"),
+            proc(6, "/usr/bin/python3", "-m", "wandlinux.watch", "--appid", "42"),
+        ]
+        self.assertEqual(watch.wemod_pids(WEMOD_EXE, procs), [1, 2, 3])
+
+    def test_wemod_pids_ignores_watcher_itself(self):
+        procs = [
+            proc(6, "/usr/bin/python3", "-m", "wandlinux.watch", "--appid", "42",
+                 "--wemod-exe", "/opt/wemod/WeMod.exe"),
+            proc(7, r"Z:\opt\wemod\WeMod.exe"),
+        ]
+        self.assertEqual(watch.wemod_pids(WEMOD_EXE, procs), [7])
+
+    def test_game_match_requires_game_argv0(self):
+        marker = "steamapps/common/dave the diver"
+        procs = [
+            proc(1, GAME_EXE),
+            # Steam keeps the game path in these command lines after the game is gone.
+            proc(2, *REAPER),
+            proc(3, r"c:\windows\system32\steam.exe",
+                 "/media/lib/steamapps/common/Dave the Diver/DaveTheDiver.exe"),
+            proc(4, "/usr/lib/pressure-vessel/pv-adverb", "--prefix=/x",
+                 "/media/lib/steamapps/common/Dave the Diver/DaveTheDiver.exe"),
+            proc(5, r"S:\steamapps\common\Dave the Diver\UnityCrashHandler64.exe",
+                 "--attach", "5", "1"),
+        ]
+        self.assertEqual(watch._matching(procs, marker), [1])
+
+    def test_game_match_linux_path_with_spaces(self):
+        marker = "steamapps/common/dave the diver"
+        procs = [
+            proc(1, "/media/game2/SteamLibrary/steamapps/common/Dave the Diver/DaveTheDiver.exe"),
+        ]
+        self.assertEqual(watch._matching(procs, marker), [1])
+
+    def test_kill_pids_terminates(self):
+        calls = []
+
+        def fake_kill(pid, sig):
+            if sig == 0:
+                raise ProcessLookupError
+            calls.append((pid, sig))
+
+        watch.kill_pids([10, 11], kill=fake_kill)
+        self.assertEqual(calls, [(10, signal.SIGTERM), (11, signal.SIGTERM)])
+
+    def test_watcher_running(self):
+        procs = [proc(1, "/usr/bin/python3", "-m", "wandlinux.watch", "--appid", "42")]
+        self.assertTrue(watch.watcher_running(42, procs))
+        self.assertFalse(watch.watcher_running(43, procs))
+        self.assertFalse(watch.watcher_running(42, [proc(1, "wine", "DaveTheDiver.exe")]))
+
+
+class WatchLoop(unittest.TestCase):
+    def run_watch(self, script, marker="steamapps/common/dave the diver", grace=5.0, start_timeout=90.0):
+        procs = iter(script)
+        kills = []
+        state = {"now": 0.0}
+
+        def fake_kill(pid, sig):
+            # sig 0 is the liveness probe: report the process as gone.
+            if sig == 0:
+                raise ProcessLookupError
+            kills.append((pid, sig))
+
+        def fake_sleep(seconds):
+            state["now"] += seconds
+
+        rc = watch.watch(
+            42,
+            WEMOD_EXE,
+            marker=marker,
+            grace=grace,
+            start_timeout=start_timeout,
+            procs=lambda: next(procs),
+            kill=fake_kill,
+            sleep=fake_sleep,
+            clock=lambda: state["now"],
+        )
+        return rc, kills
+
+    def test_kills_when_game_exits(self):
+        game = proc(100, GAME_EXE)
+        wemod = proc(200, r"Z:\opt\wemod\WeMod.exe")
+        rc, kills = self.run_watch([[game, wemod], [wemod], [wemod], [wemod]])
+        self.assertEqual(rc, 0)
+        self.assertEqual(kills, [(200, signal.SIGTERM)])
+
+    def test_deferred_launch_waits_for_game(self):
+        game = proc(100, GAME_EXE)
+        wemod = proc(200, r"Z:\opt\wemod\WeMod.exe")
+        launched = []
+        script = iter([[], [], [game], [game, wemod], [wemod], [wemod], [wemod]])
+        state = {"now": 0.0}
+
+        def fake_sleep(s):
+            state["now"] += s
+
+        rc = watch.watch(
+            42,
+            WEMOD_EXE,
+            marker="steamapps/common/dave the diver",
+            procs=lambda: next(script),
+            kill=mock.Mock(side_effect=ProcessLookupError),
+            sleep=fake_sleep,
+            clock=lambda: state["now"],
+            launch_when_game_runs=True,
+            launcher=lambda *a: launched.append(a),
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(launched, [(42, WEMOD_EXE, [])])
+
+    def test_deferred_launch_gives_up_if_game_never_starts(self):
+        launched = []
+        state = {"now": 0.0}
+
+        def fake_sleep(s):
+            state["now"] += s
+
+        rc = watch.watch(
+            42,
+            WEMOD_EXE,
+            marker="steamapps/common/dave the diver",
+            procs=lambda: [],
+            sleep=fake_sleep,
+            clock=lambda: state["now"],
+            launch_when_game_runs=True,
+            game_timeout=10.0,
+            launcher=lambda *a: launched.append(a),
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(launched, [])
+
+    def test_waits_for_wemod_to_start(self):
+        # First poll happens before protontricks-launch has started WeMod.
+        wemod = proc(200, r"Z:\opt\wemod\WeMod.exe")
+        rc, kills = self.run_watch([[], [wemod], []])
+        self.assertEqual(rc, 0)
+        self.assertEqual(kills, [])
+
+    def test_start_timeout_when_wemod_never_appears(self):
+        rc, kills = self.run_watch([[]] * 3, start_timeout=0.0)
+        self.assertEqual(rc, 0)
+        self.assertEqual(kills, [])
+
+    def test_waits_when_game_never_started(self):
+        # WeMod launched before the game: absence of the game must never kill it.
+        wemod = proc(200, r"Z:\opt\wemod\WeMod.exe")
+        rc, kills = self.run_watch([[wemod]] * 3 + [[]])
+        self.assertEqual(rc, 0)
+        self.assertEqual(kills, [])
+
+    def test_ignores_steam_leftovers_after_game_exit(self):
+        # The real failure: reaper/steam.exe keep the game path after exit.
+        game = proc(100, GAME_EXE)
+        wemod = proc(200, r"Z:\opt\wemod\WeMod.exe")
+        leftovers = [
+            proc(300, *REAPER),
+            proc(301, r"c:\windows\system32\steam.exe",
+                 "/media/lib/steamapps/common/Dave the Diver/DaveTheDiver.exe"),
+        ]
+        rc, kills = self.run_watch(
+            [[game, wemod], [wemod, *leftovers], [wemod, *leftovers], [wemod, *leftovers]]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(kills, [(200, signal.SIGTERM)])
+
+    def test_exits_when_wemod_closed(self):
+        wemod = proc(200, r"Z:\opt\wemod\WeMod.exe")
+        rc, kills = self.run_watch([[wemod], []])
+        self.assertEqual(rc, 0)
+        self.assertEqual(kills, [])
+
+    def test_missing_marker_returns_2(self):
+        rc = watch.watch(42, WEMOD_EXE, marker=None, procs=lambda: [], sleep=lambda _s: None)
+        self.assertEqual(rc, 2)
+
+
+class SpawnWatcher(unittest.TestCase):
+    def test_skips_when_already_running(self):
+        with mock.patch("wandlinux.watch.watcher_running", return_value=True), mock.patch(
+            "wandlinux.watch.subprocess.Popen"
+        ) as popen:
+            self.assertIsNone(watch.spawn_watcher(42, WEMOD_EXE))
+        popen.assert_not_called()
+
+    def test_spawns_detached(self):
+        with mock.patch("wandlinux.watch.watcher_running", return_value=False), mock.patch(
+            "wandlinux.watch.subprocess.Popen"
+        ) as popen:
+            watch.spawn_watcher(42, WEMOD_EXE, steam_root="/steam")
+        args = popen.call_args.args[0]
+        self.assertIn("-m", args)
+        self.assertIn("wandlinux.watch", args)
+        self.assertIn("42", args)
+        self.assertIn("/steam", args)
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
+
+
+if __name__ == "__main__":
+    unittest.main()

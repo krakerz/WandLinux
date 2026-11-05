@@ -1,0 +1,137 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.4.0] - 2026-11-05
+
+### Added
+
+- **WeMod/Wand 12.x launch support (experimental).** The same mscorlib patch
+  works for 12.x; the app-side handling is now version-aware. Note: the 12.x
+  window still does not render under Proton's Wine 11.0 (see the README); 11.6
+  is the latest version that works. A build directory containing
+  `Wand.exe` is treated as 12.x: `Wand.exe` is launched (`WeMod.exe` is only a
+  stub there), shared login uses `Roaming/Wand` (stored in
+  `wandlinux/wand-userdata`), and auto-quit also closes `Wand.exe`.
+- `setup --from-dir` names the shared dir after the build
+  (`wand-<version>` / `wemod-<version>`, version read from `app.asar`).
+  `attach`/`steam` use the newest installed build unless `--dir` is given.
+
+### Fixed
+
+- **12.x in Proton prefixes (partial).** Wand is launched with Wine's builtin
+  D3D and `d3dcompiler_47` (`WINEDLLOVERRIDES`, per-process; the game keeps
+  DXVK), which fixes shader compilation but not the final window rendering.
+  Set `WANDLINUX_D3D=dxvk` to opt out.
+- `setup --installer` without `--dir` now names the shared dir from the
+  extracted build instead of always using `wemod-11.6`.
+- **Steam mode:** WeMod now starts after the game is running (a detached watcher
+  launches it), so protontricks' Wine no longer starts the prefix's wineserver
+  before Proton does.
+- WeMod is launched with Steam's runtime variables (`LD_LIBRARY_PATH`,
+  `LD_PRELOAD`, `WINEDLLPATH`, ...) removed; inherited, they broke OpenGL and
+  left WeMod without a window.
+
+## [0.3.2] - 2026-11-05
+
+### Fixed
+
+- **Steam launch wrapper now works when Steam doesn't export env vars.** `steam`
+  previously aborted with exit 1 if `STEAM_COMPAT_DATA_PATH`/`SteamAppId` weren't
+  set (Steam sets them inside the Proton container, not always for the launch
+  wrapper). It now warns and starts the game anyway, matching the non-strict
+  design. `--strict` still aborts on setup failure.
+
+### Added
+
+- `wandlinux steam` accepts `--appid N` and `--steam-root PATH` (plus `--prefix`)
+  so you can hardcode the game instead of relying on Steam's env vars:
+
+      wandlinux steam --appid 1868140 -- %command%
+
+## [0.3.1] - 2026-11-05
+
+### Fixed
+
+- **Auto-quit with a real game.** The watcher matched the game path anywhere in
+  a process command line, but Steam's `reaper`, pressure-vessel helpers and
+  `steam.exe` keep that path after the game exits, so WeMod never closed. Only
+  the game's own `argv[0]` now counts (and `unitycrashhandler`/`steam.exe` are
+  ignored). Verified live: WeMod closed 7 s after the game exited while a
+  leftover process still held the game path.
+- `/proc` cmdlines are parsed as real argv lists, so paths containing spaces
+  (`Dave the Diver`) are no longer truncated.
+
+### Changed
+
+- `--no-sandbox` is now added to every launch automatically; it is required on
+  Wine/Proton (the GPU process dies on unsupported sandbox attributes
+  otherwise). `--disable-gpu` is no longer needed.
+
+## [0.3.0] - 2026-11-05
+
+### Added
+
+- **Auto-quit**: `attach` and `steam` now start a detached watchdog
+  (`wandlinux/watch.py`, `python -m wandlinux.watch`) that closes WeMod about
+  5 s after the game process exits. It locates the game via
+  `appmanifest_<appid>.acf`, waits up to 90 s for WeMod to finish starting,
+  never kills WeMod before the game has been seen, and exits on its own if
+  WeMod is closed first. `--no-autoquit` opts out.
+- Tests for the watcher (manifest parsing, WeMod PID matching, self-match
+  guard, grace period, start timeout, dedupe, detach). Suite is now 69 tests.
+
+### Fixed
+
+- `setup --installer <missing>` returned 0 when the shared dir already existed
+  (it short-circuited on "already populated" before validating the installer);
+  it now reports the missing file.
+- The watcher no longer matches its own `--wemod-exe` argument and keeps
+  running forever.
+
+### Documented
+
+- The working Chromium flags on Wine/Proton: `--disable-gpu --no-sandbox`.
+  Without `--no-sandbox` the GPU process retries and dies on
+  `CreateProcessInternalW Unsupported attribute 0x2000e`, surfacing as
+  `GPU process launch failed: error_code=43`.
+
+## [0.2.0] - 2026-11-05
+
+### Added
+
+- Test suites for `extract`, `userdata`, `launch`, and the CLI, plus extra
+  patch cases (plausible signature fallback, legacy backups). The suite is now
+  54 tests, all stdlib `unittest`.
+- `wandlinux steam --strict`: abort instead of starting the game when WeMod
+  setup fails. The default remains "warn and start the game anyway".
+- `pyproject.toml` with a `wandlinux` console script and a dynamic version
+  read from `wandlinux.__version__`.
+
+### Changed
+
+- `launch_wemod` now reports an immediate non-zero exit from
+  `protontricks-launch` instead of silently treating the launch as successful.
+  A zero exit is still accepted (some launchers detach and return).
+- Signature scanning rejects an implausible fallback hit (zero or 0xFFFFFFFF
+  version fields) rather than patching unrelated bytes.
+- `wandlinux unpatch` falls back to legacy `*.penguin-bak` backups when no
+  `*.wandlinux-bak` exists (the manually patched prefixes from the PenguinStaff
+  session used that suffix).
+
+### Fixed
+
+- Removed a redundant signature scan in `patch_buffer` (read the version from
+  the offset already found).
+- `setup --from-dir` now raises a clear error when the source and destination
+  are the same directory.
+
+## [0.1.0] - 2026-11-05
+
+### Added
+
+- Initial scaffold: `setup`, `attach`, `steam`, `patch`, and `unpatch`
+  subcommands; mscorlib version patching; Steam prefix discovery; shared-login
+  symlink; `protontricks-launch` wrapper; `--dry-run`; nine unit tests.
