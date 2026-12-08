@@ -9,7 +9,12 @@ import {
   ToggleField,
 } from "@decky/ui";
 import { FaCheckCircle, FaExclamationTriangle } from "react-icons/fa";
-import { buildInjectedLaunchOption, hasInjectedLaunchOption, stripInjectedLaunchOption } from "./steam-launch";
+import {
+  buildAttachShortcutArgs,
+  buildInjectedLaunchOption,
+  hasInjectedLaunchOption,
+  stripInjectedLaunchOption,
+} from "./steam-launch";
 
 interface MscorlibStatus {
   status: "patched" | "unpatched" | "missing" | "error";
@@ -31,7 +36,9 @@ interface RunningGame {
 
 interface HealthStatus {
   user: string;
+  user_home?: string;
   uid: number;
+  plugin_version?: string | null;
   wandlinux: { ok: boolean; version: string | null; bin: string | null };
   wemod: {
     ok: boolean;
@@ -65,13 +72,32 @@ const copyToClipboard = callable<[string], { ok: boolean; method?: string; error
 
 declare const SteamClient: {
   Apps?: {
+    AddShortcut?: (
+      appName: string,
+      executablePath: string,
+      directory: string,
+      launchOptions: string
+    ) => Promise<number>;
+    RunGame?: (appId: string, launchOptions: string, param2: number, launchSource: number) => void;
     SetAppLaunchOptions?: (appid: number, options: string) => void;
+    SetShortcutExe?: (appid: number, path: string) => void;
+    SetShortcutLaunchOptions?: (appid: number, options: string) => void;
+    SetShortcutStartDir?: (appid: number, directory: string) => void;
     RegisterForAppDetails?: (
       appid: number,
       cb: (details: { strLaunchOptions?: string }) => void
     ) => { unregister?: () => void };
   };
 };
+
+declare const appStore:
+  | {
+      allApps?: Array<{ appid: number; display_name?: string; gameid?: string; app_type?: number }>;
+      GetAppOverviewByAppID?: (appid: number) => { appid: number; gameid?: string } | null;
+    }
+  | undefined;
+
+const WEMOD_SHORTCUT_NAME = "WandLinux (WeMod)";
 
 function notify(title: string, body: string) {
   try {
@@ -183,26 +209,54 @@ function Content() {
     };
   }, [activeAppId]);
 
-  const handleAttach = async () => {
-    if (!activeGame && !activeAppId) {
+  const handleLaunchShortcut = async (launchNow: boolean) => {
+    if (launchNow && !activeGame && !activeAppId) {
       notify("WandLinux", "Start a Proton game first.");
       return;
     }
+    if (!SteamClient?.Apps?.AddShortcut) {
+      notify("WandLinux", "SteamClient shortcut API unavailable.");
+      return;
+    }
+    const exe = health?.wandlinux?.bin || "wandlinux";
+    const startDir = health?.user_home || "/";
+    const launchArgs = buildAttachShortcutArgs({
+      appid: activeAppId || undefined,
+      prefix: activeGame?.prefix || undefined,
+      gameExe: activeGame?.exes?.[0] || undefined,
+      sharedLogin,
+      autoQuit,
+    });
+
     setBusy(true);
     try {
-      const res = await attachGame(
-        activeAppId,
-        activeGame?.prefix ?? "",
-        activeGame?.exes?.[0] ?? "",
-        sharedLogin,
-        autoQuit
+      let shortcut = appStore?.allApps?.find(
+        (a) => a.display_name === WEMOD_SHORTCUT_NAME && (a.app_type === 1073741824 || a.appid > 0x80000000)
       );
-      if (res.ok) {
-        notify("WandLinux", "WeMod launched. Switch windows via the STEAM menu.");
+      let shortcutId = shortcut?.appid;
+
+      if (!shortcutId) {
+        shortcutId = await SteamClient.Apps.AddShortcut(WEMOD_SHORTCUT_NAME, exe, startDir, launchArgs);
+        notify("WandLinux", `Created "${WEMOD_SHORTCUT_NAME}" non-Steam shortcut.`);
       } else {
-        notify("WandLinux Attach Failed", res.stderr || res.error || "Unknown error");
+        SteamClient.Apps.SetShortcutExe?.(shortcutId, exe);
+        SteamClient.Apps.SetShortcutStartDir?.(shortcutId, startDir);
+        SteamClient.Apps.SetShortcutLaunchOptions?.(shortcutId, launchArgs);
+        SteamClient.Apps.SetAppLaunchOptions?.(shortcutId, launchArgs);
+      }
+
+      if (launchNow && shortcutId && SteamClient.Apps.RunGame) {
+        const overview = appStore?.GetAppOverviewByAppID?.(shortcutId);
+        const gameId =
+          overview?.gameid || ((BigInt(shortcutId) << 32n) | 0x02000000n).toString();
+        SteamClient.Apps.RunGame(gameId, "", -1, 100);
+        notify("WandLinux", "Launching WeMod as a non-Steam game. Switch windows via the STEAM menu.");
+      } else if (!launchNow) {
+        notify("WandLinux", `Updated "${WEMOD_SHORTCUT_NAME}" shortcut (${launchArgs}).`);
       }
       await refresh();
+    } catch (e) {
+      notify("WandLinux Shortcut Error", String(e));
     } finally {
       setBusy(false);
     }
@@ -294,8 +348,13 @@ function Content() {
           </PanelSectionRow>
         )}
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy || !canTarget} onClick={handleAttach}>
-            {busy ? "Working…" : "Attach WeMod (2nd Window)"}
+          <ButtonItem layout="below" disabled={busy || !canTarget} onClick={() => handleLaunchShortcut(true)}>
+            {busy ? "Working…" : "Launch WeMod (Non-Steam Game)"}
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy} onClick={() => handleLaunchShortcut(false)}>
+            Add / Update WeMod Shortcut
           </ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
@@ -348,6 +407,11 @@ function Content() {
       </PanelSection>
 
       <PanelSection title="Health Check">
+        <PanelSectionRow>
+          <Field label="Decky Plugin">
+            {health?.plugin_version ? `v${health.plugin_version}` : "Unknown"}
+          </Field>
+        </PanelSectionRow>
         <PanelSectionRow>
           <Field label="WandLinux">
             <span style={{ display: "inline-flex", alignItems: "center" }}>

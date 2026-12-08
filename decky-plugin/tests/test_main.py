@@ -19,6 +19,7 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
             with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)):
                 res = await decky_main.Plugin().health_check()
             self.assertEqual(res["user"], "deck")
+            self.assertTrue(res["plugin_version"])
             self.assertTrue(res["wandlinux"]["ok"])
             self.assertFalse(res["wemod"]["ok"])
 
