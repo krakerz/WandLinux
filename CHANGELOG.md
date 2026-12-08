@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.4] - 2026-12-08
+
+### Fixed
+
+- `wandlinux/targets.py`: `running_targets()` now ignores leftover
+  `protontricks` / `srt-launcher-service` / `pv-adverb` / `srt-bwrap` daemons
+  that outlive a game, so WandLinux no longer stays stuck on a previously
+  closed game (e.g. Dave the Diver).
+- `decky-plugin/src/index.tsx`:
+  - Prefers `Router.MainRunningApp` over `games[0]` so switching games in Steam
+    immediately updates the active target (and Launch Option / Attach actions).
+  - **Add / Update WeMod Shortcut** now always uses WandLinux's own standalone
+    prefix (`~/.local/share/wandlinux/prefix`) instead of the running game's
+    compatdata prefix.
+
 ## [0.10.3] - 2026-12-08
 
 ### Fixed

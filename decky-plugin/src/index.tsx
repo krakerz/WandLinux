@@ -181,9 +181,12 @@ function Content() {
   const [fallbackMscorlib, setFallbackMscorlib] = useState<MscorlibStatus | null>(null);
 
   const mainApp = Router.MainRunningApp;
-  const activeGame = games[0] ?? null;
-  const activeAppId = activeGame?.appid || (mainApp?.appid ? String(mainApp.appid) : "");
-  const activeName = activeGame?.name || mainApp?.display_name || "No game running";
+  const mainAppId = mainApp?.appid ? String(mainApp.appid) : "";
+  const activeGame =
+    (mainAppId ? games.find((g) => g.appid === mainAppId) : null) ??
+    (mainAppId ? null : games[0] ?? null);
+  const activeAppId = mainAppId || activeGame?.appid || "";
+  const activeName = mainApp?.display_name || activeGame?.name || "No game running";
   const mscorlib = activeGame?.mscorlib ?? fallbackMscorlib;
 
   const refresh = useCallback(async () => {
@@ -196,17 +199,20 @@ function Content() {
       setHealth(h);
       setGames(g);
       if (l?.command) setLaunchCmd(l.command);
-      if (g.length > 0 && g[0].mscorlib?.status === "unpatched") {
-        const patched = await patchGame(g[0].appid || "", g[0].prefix || "");
+
+      const curMainId = Router.MainRunningApp?.appid ? String(Router.MainRunningApp.appid) : "";
+      const matched = curMainId ? g.find((t) => t.appid === curMainId) : g[0];
+      if (matched && matched.mscorlib?.status === "unpatched") {
+        const patched = await patchGame(matched.appid || "", matched.prefix || "");
         if (patched.ok && patched.mscorlib) {
-          g[0].mscorlib = patched.mscorlib;
+          matched.mscorlib = patched.mscorlib;
           setGames([...g]);
         }
       }
-      if (g.length === 0 && mainApp?.appid) {
-        let st = await getPrefixStatus(String(mainApp.appid), "");
+      if (curMainId && !matched) {
+        let st = await getPrefixStatus(curMainId, "");
         if (st.ok && st.mscorlib?.status === "unpatched") {
-          const patched = await patchGame(String(mainApp.appid), "");
+          const patched = await patchGame(curMainId, "");
           if (patched.ok && patched.mscorlib) {
             st = { ...st, mscorlib: patched.mscorlib };
           }
@@ -218,7 +224,7 @@ function Content() {
     } catch (e) {
       notify("WandLinux", `Refresh failed: ${String(e)}`);
     }
-  }, [mainApp?.appid]);
+  }, [mainAppId]);
 
   useEffect(() => {
     void refresh();
@@ -279,13 +285,14 @@ function Content() {
 
     setBusy(true);
     try {
-      let compatdata: string | undefined;
-      const prep = await preparePrefix(activeAppId, activeGame?.prefix ?? "", sharedLogin);
+      // Always use WandLinux's own standalone prefix (~/.local/share/wandlinux/prefix),
+      // never a game's compatdata prefix.
+      const prep = await preparePrefix("", "", sharedLogin);
       if (!prep.ok) {
-        notify("WandLinux", prep.error || "Could not prepare prefix.");
+        notify("WandLinux", prep.error || "Could not prepare standalone WeMod prefix.");
         return;
       }
-      compatdata = prep.compatdata;
+      const compatdata = prep.compatdata;
 
       const launchOpts = buildWeModShortcutLaunchOptions(compatdata);
       const savedId = Number(localStorage.getItem("wandlinux_wemod_shortcut_id") || "0");
@@ -321,36 +328,19 @@ function Content() {
       }
 
       if (shortcutId && SteamClient.Apps.GetAvailableCompatTools && SteamClient.Apps.SpecifyCompatTool) {
-        const tools = await SteamClient.Apps.GetAvailableCompatTools(shortcutId);
-        const gameTool = activeAppId
-          ? appStore?.GetAppOverviewByAppID?.(Number(activeAppId))?.m_strCompatToolName
-          : undefined;
-        const matchedGameTool =
-          (gameTool && tools.find((t) => t.strToolName === gameTool)?.strToolName) ||
-          (prep.proton_name &&
-            (tools.find(
-              (t) => t.strDisplayName === prep.proton_name || t.strToolName === prep.proton_name
-            ) ||
-              tools.find((t) => t.strDisplayName?.startsWith(prep.proton_name!)))?.strToolName);
-
-        if (matchedGameTool) {
-          SteamClient.Apps.SpecifyCompatTool(shortcutId, matchedGameTool);
-        } else {
-          const overview = appStore?.GetAppOverviewByAppID?.(shortcutId);
-          if (!overview?.m_strCompatToolName) {
-            const fallback =
-              tools.find((t) => t.strToolName === "proton_experimental") ||
-              tools.find((t) => t.strToolName.startsWith("proton_"));
-            if (fallback) {
-              SteamClient.Apps.SpecifyCompatTool(shortcutId, fallback.strToolName);
-            }
+        const overview = appStore?.GetAppOverviewByAppID?.(shortcutId);
+        if (!overview?.m_strCompatToolName) {
+          const tools = await SteamClient.Apps.GetAvailableCompatTools(shortcutId);
+          const fallback =
+            tools.find((t) => t.strToolName === "proton_experimental") ||
+            tools.find((t) => t.strToolName.startsWith("proton_"));
+          if (fallback) {
+            SteamClient.Apps.SpecifyCompatTool(shortcutId, fallback.strToolName);
           }
         }
       }
 
-      if (activeAppId || activeGame?.prefix) {
-        notify("WandLinux", `WeMod shortcut ready for ${activeName}. Launch WeMod from Steam.`);
-      } else if (prep.initialized === false) {
+      if (prep.initialized === false) {
         notify(
           "WandLinux",
           "WeMod shortcut ready (standalone prefix). Launch WeMod once, then re-update to patch it."

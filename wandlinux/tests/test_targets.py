@@ -109,6 +109,29 @@ class RunningTargetsTests(unittest.TestCase):
         names = [t.name for t in out]
         self.assertEqual(names, ["appid 1", "Games"])
 
+    def test_ignores_protontricks_srt_daemons(self):
+        with FakeProc() as fp:
+            steam_pfx = fp.root / "steamapps/compatdata/1868140/pfx"
+            (steam_pfx / "drive_c").mkdir(parents=True)
+            compat = str(fp.root / "steamapps/compatdata/1868140")
+            fp.add_pid(
+                10,
+                {"STEAM_COMPAT_DATA_PATH": compat},
+                ["/path/to/x86_64-linux-gnu-srt-launcher-service", "--bus-name=com.github.Matoking.protontricks.App1868140_abc"],
+            )
+            fp.add_pid(
+                11,
+                {"STEAM_COMPAT_DATA_PATH": compat},
+                ["/path/to/pv-adverb", "--", "/path/to/srt-launcher-service"],
+            )
+            fp.add_pid(
+                12,
+                {"STEAM_COMPAT_DATA_PATH": compat},
+                ["/path/to/srt-bwrap", "--args", "27"],
+            )
+            out = targets.running_targets(proc_root=fp.root)
+        self.assertEqual(out, [])
+
 
 class AppNameTests(unittest.TestCase):
     def test_appmanifest_name(self):

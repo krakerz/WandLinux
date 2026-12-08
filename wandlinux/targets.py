@@ -70,15 +70,6 @@ def running_targets(
         pfx = _resolve(compat)
         if pfx is None:
             continue
-        group = by_prefix.setdefault(
-            pfx,
-            {
-                "exes": [],
-                "wemod": False,
-                "kind": None,
-                "appid": None,
-            },
-        )
         try:
             cmdline = (proc_root / entry / "cmdline").read_bytes()
         except OSError:
@@ -88,6 +79,22 @@ def running_targets(
         )
         bases = [Path(a.replace("\\", "/")).name for a in argv]
         base = bases[0] if bases else ""
+        # Ignore idle protontricks / pressure-vessel launcher daemons that outlive the game.
+        if (
+            any("protontricks" in a for a in argv)
+            or base in ("srt-bwrap", "pv-adverb")
+            or "srt-launcher-service" in base
+        ):
+            continue
+        group = by_prefix.setdefault(
+            pfx,
+            {
+                "exes": [],
+                "wemod": False,
+                "kind": None,
+                "appid": None,
+            },
+        )
         low = base.lower()
         if low.endswith(".exe") and low not in _HELPERS:
             if base not in group["exes"]:
