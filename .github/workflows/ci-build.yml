@@ -86,15 +86,18 @@ jobs:
     runs-on: ubuntu-latest # pinned 2026-12
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
       - name: Build Decky plugin
         working-directory: decky-plugin
         run: |
-          npm install
-          npm run typecheck
-          npm run build
+          pnpm install --no-frozen-lockfile
+          pnpm run typecheck
+          pnpm run build
       - name: Package Decky plugin zip
         id: decky_bundle
         run: |
