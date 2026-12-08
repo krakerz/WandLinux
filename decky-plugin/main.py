@@ -79,7 +79,13 @@ def _user_env(user_home: Path, uid: int) -> dict[str, str]:
         bus = Path(env["XDG_RUNTIME_DIR"]) / "bus"
         if bus.exists():
             env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
-    if "DISPLAY" not in env and not env.get("WAYLAND_DISPLAY"):
+    if not env.get("WAYLAND_DISPLAY"):
+        runtime = Path(env["XDG_RUNTIME_DIR"])
+        for candidate in ("gamescope-0", "wayland-0", "wayland-1"):
+            if (runtime / candidate).is_socket():
+                env["WAYLAND_DISPLAY"] = candidate
+                break
+    if "DISPLAY" not in env:
         # Common gamescope / Xorg defaults on SteamOS
         if Path("/tmp/.X11-unix/X0").exists():
             env["DISPLAY"] = ":0"
@@ -360,5 +366,46 @@ class Plugin:
 
     async def get_launch_option(self) -> dict[str, str]:
         _, user_home, _ = _target_user()
+        wrapper = user_home / ".wandlinux"
+        if wrapper.is_file() and os.access(wrapper, os.X_OK):
+            return {"command": "~/.wandlinux %command%"}
         bin_path = _find_wandlinux_bin(user_home) or "wandlinux"
         return {"command": f"{bin_path} steam -- %command%"}
+
+    async def copy_to_clipboard(self, text: str = "") -> dict[str, Any]:
+        if not text:
+            return {"ok": False, "error": "text is required"}
+        user, user_home, uid = _target_user()
+        env = _user_env(user_home, uid)
+
+        candidates: list[list[str]] = []
+        if env.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+            candidates.append(["wl-copy", "--type", "text/plain"])
+        if env.get("DISPLAY") and shutil.which("xclip"):
+            candidates.append(["xclip", "-selection", "clipboard"])
+        if env.get("DISPLAY") and shutil.which("xsel"):
+            candidates.append(["xsel", "--clipboard", "--input"])
+
+        last_err = "no clipboard utility available"
+        for cmd in candidates:
+            run_cmd = (
+                ["runuser", "-u", user, "--", *cmd]
+                if os.geteuid() == 0 and user and os.getuid() != uid
+                else cmd
+            )
+            try:
+                proc = subprocess.run(
+                    run_cmd,
+                    input=text,
+                    text=True,
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    timeout=3,
+                )
+                if proc.returncode == 0:
+                    return {"ok": True, "method": cmd[0]}
+                last_err = proc.stderr.strip() or f"{cmd[0]} exited {proc.returncode}"
+            except Exception as e:  # noqa: BLE001
+                last_err = str(e)
+        return {"ok": False, "error": last_err}

@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-08
+
+### Added
+
+- `install.sh` now installs `~/.wandlinux` (removed on `--uninstall`) for the
+  default `~/.local` prefix so Steam Launch Options can use
+  `~/.wandlinux %command%`.
+- `decky-plugin` (`get_launch_option`, `steam-launch.ts`) prefers
+  `~/.wandlinux %command%` when `~/.wandlinux` is present and supports
+  injecting/stripping both `~/.wandlinux %command%` and
+  `wandlinux steam -- %command%`.
+
+### Fixed
+
+- Fixed "Copy Launch Option" in the Decky plugin (`decky-plugin/src/index.tsx`
+  and `decky-plugin/main.py`): added `document.execCommand("copy")` and a
+  backend `copy_to_clipboard` (`wl-copy` / `xclip` / `xsel`) fallback with
+  `gamescope-*` / `wayland-*` socket detection when `navigator.clipboard` is
+  blocked in Steam's CEF.
+
 ## [0.7.1] - 2026-12-08
 
 ### Fixed

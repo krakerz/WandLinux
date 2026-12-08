@@ -3,12 +3,16 @@
  * while preserving existing env-var prefixes (e.g. MANGOHUD=1 %command%).
  */
 
+export function hasInjectedLaunchOption(existing: string): boolean {
+  return /(?:^|\s)\S*\.wandlinux(?:\s|$)/.test(existing) || existing.includes("wandlinux steam --");
+}
+
 export function buildInjectedLaunchOption(existing: string, wrapperCmd: string): string {
   const trimmed = existing.trim();
   if (!trimmed) {
     return wrapperCmd;
   }
-  if (trimmed.includes("wandlinux steam --")) {
+  if (hasInjectedLaunchOption(trimmed)) {
     return trimmed;
   }
   const wrapperPrefix = wrapperCmd.replace(/\s*%command%\s*$/, "").trim();
@@ -25,6 +29,7 @@ export function stripInjectedLaunchOption(existing: string): string {
   }
   const cleaned = trimmed
     .replace(/(?:^|\s)\S*wandlinux\s+steam\s+--\s+%command%/g, " %command%")
+    .replace(/(?:^|\s)\S*\.wandlinux\s+%command%/g, " %command%")
     .replace(/\s+/g, " ")
     .trim();
   return cleaned === "%command%" ? "" : cleaned;
