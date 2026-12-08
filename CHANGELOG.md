@@ -4,17 +4,41 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.10.4] - 2026-12-08
+## [1.0.0] - 2026-12-08
+
+### Changed
+
+- `wandlinux/prefix.py`, `wandlinux/launch.py`, `wandlinux/cli.py`:
+  - Resolve the target game's Proton directly from the live game process
+    (`/proc/<pid>` `STEAM_COMPAT_TOOL_PATHS` / `PROTONPATH` / `proton` argv)
+    first, then Steam's `config/config.vdf` (`CompatToolMapping`), falling back
+    to the prefix's `config_info` only when needed.
+  - Resolve Proton's display name (`compatibilitytool.vdf` `display_name` or
+    `appmanifest_*.acf` `name`) for `PROTON_VERSION` instead of passing raw
+    folder names, preventing `wine client error:0: version mismatch` with
+    custom Protons.
 
 ### Fixed
 
-- `wandlinux/targets.py`: `running_targets()` now ignores leftover
-  `protontricks` / `srt-launcher-service` / `pv-adverb` / `srt-bwrap` daemons
-  that outlive a game, so WandLinux no longer stays stuck on a previously
-  closed game (e.g. Dave the Diver).
+- `wandlinux/targets.py`:
+  - `running_targets()` ignores leftover `protontricks` / `srt-launcher-service`
+    / `pv-adverb` / `srt-bwrap` daemons, WandLinux's own standalone prefix
+    (`~/.local/share/wandlinux/prefix`), and prefixes with no active game `.exe`
+    (helper/WeMod-only leftovers), and sorts active game `.exe` targets first.
+  - Captures `SteamAppId` / `STEAM_COMPAT_APP_ID` for non-Steam shortcuts using
+    custom `STEAM_COMPAT_DATA_PATH` prefixes.
+- `decky-plugin/main.py`:
+  - `_running_game_display()` prefers the actual game `.exe` process's
+    `DISPLAY` over Steam/helper processes and ignores `protontricks`/`srt-*`.
+  - `attach_game()` and `_resolve_prefix()` pass `--prefix` /
+    `resolve_wine_prefix()` for custom non-`compatdata` prefixes instead of
+    failing on `--appid`.
 - `decky-plugin/src/index.tsx`:
   - Prefers `Router.MainRunningApp` over `games[0]` so switching games in Steam
-    immediately updates the active target (and Launch Option / Attach actions).
+    immediately updates the active target (and Launch Option / Attach actions),
+    while ignoring the standalone `"WeMod"` shortcut itself as a target.
+  - Matches single-running custom-prefix (`umu`) non-Steam games when
+    `Router.MainRunningApp` has no matching `compatdata` appid.
   - **Add / Update WeMod Shortcut** now always uses WandLinux's own standalone
     prefix (`~/.local/share/wandlinux/prefix`) instead of the running game's
     compatdata prefix.

@@ -163,7 +163,11 @@ def _prepare(
             appid,
             exe,
             extra,
-            proton=prefix.proton_for_prefix(pfx),
+            proton=prefix.resolve_proton(
+                appid=appid,
+                wine_prefix=pfx,
+                steam_root=getattr(args, "steam_root", None),
+            ),
             steam_root=getattr(args, "steam_root", None),
         )
     if getattr(args, "no_autoquit", False):
@@ -229,7 +233,11 @@ def cmd_attach(args, extra, say=_say) -> int:
         )
         return 2
     wine_pfx = prefix.resolve_wine_prefix(args.prefix)
-    proton = Path(args.proton).expanduser() if args.proton else prefix.proton_for_prefix(wine_pfx)
+    proton = (
+        Path(args.proton).expanduser()
+        if args.proton
+        else prefix.resolve_proton(wine_prefix=wine_pfx)
+    )
     if not proton or not proton.is_dir():
         say(
             "error: could not detect the Proton used by this prefix; pass --proton PATH",

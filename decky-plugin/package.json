@@ -1,6 +1,6 @@
 {
   "name": "wandlinux-decky",
-  "version": "0.10.4",
+  "version": "1.0.0",
   "description": "Decky Loader plugin for WandLinux",
   "type": "module",
   "scripts": {

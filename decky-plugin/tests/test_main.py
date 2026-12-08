@@ -123,3 +123,72 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("DISPLAY=:1", cmd)
         self.assertIn("WAYLAND_DISPLAY=gamescope-0", cmd)
         self.assertEqual(cmd[-2:], ["wandlinux", "attach"])
+
+    def test_running_game_display_prefers_game_exe_and_ignores_helpers(self):
+        with tempfile.TemporaryDirectory() as d:
+            proc = Path(d)
+            # pid 100: srt-bwrap on :0 (ignored)
+            (proc / "100").mkdir()
+            (proc / "100" / "cmdline").write_bytes(b"/usr/bin/srt-bwrap\x00--game\x00")
+            (proc / "100" / "environ").write_bytes(b"DISPLAY=:0\x00SteamAppId=1868140\x00")
+            # pid 101: protontricks via python on :0 (ignored)
+            (proc / "101").mkdir()
+            (proc / "101" / "cmdline").write_bytes(b"/usr/bin/python3\x00/usr/bin/protontricks\x001868140\x00")
+            (proc / "101" / "environ").write_bytes(b"DISPLAY=:0\x00SteamAppId=1868140\x00")
+            # pid 102: helper .exe on :0 (fallback only)
+            (proc / "102").mkdir()
+            (proc / "102" / "cmdline").write_bytes(b"C:\\windows\\system32\\explorer.exe\x00")
+            (proc / "102" / "environ").write_bytes(b"DISPLAY=:0\x00SteamAppId=1868140\x00")
+            # pid 103: actual game .exe on :1 (preferred)
+            (proc / "103").mkdir()
+            (proc / "103" / "cmdline").write_bytes(b"Z:\\games\\Game\\MyGame.exe\x00")
+            (proc / "103" / "environ").write_bytes(b"DISPLAY=:1\x00SteamAppId=1868140\x00")
+
+            orig_path = decky_main.Path
+
+            def fake_path(p):
+                if isinstance(p, str) and p.startswith("/proc/"):
+                    return orig_path(str(proc / p[len("/proc/"):]))
+                return orig_path(p)
+
+            with mock.patch.object(decky_main.os, "listdir", return_value=["100", "101", "102", "103"]), \
+                 mock.patch.object(decky_main, "Path", side_effect=fake_path):
+                disp = decky_main._running_game_display(appid="1868140")
+            self.assertEqual(disp, ":1")
+
+    async def test_attach_game_custom_prefix_uses_prefix_flag_and_compatdata_uses_appid(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            fake_proc = mock.Mock(returncode=0)
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main, "_find_wandlinux_bin", return_value="/usr/bin/wandlinux"), \
+                 mock.patch.object(decky_main, "_running_game_display", return_value=":1"), \
+                 mock.patch.object(decky_main.subprocess, "run", return_value=fake_proc) as run_mock:
+                res_custom = await decky_main.Plugin().attach_game(
+                    appid="3012345678",
+                    prefix_path=str(home / "Games/custom-prefix/pfx"),
+                )
+                custom_cmd = run_mock.call_args.args[0]
+                res_steam = await decky_main.Plugin().attach_game(
+                    appid="1868140",
+                    prefix_path=str(home / ".local/share/Steam/steamapps/compatdata/1868140/pfx"),
+                )
+                steam_cmd = run_mock.call_args.args[0]
+            self.assertTrue(res_custom["ok"])
+            self.assertIn("--prefix", custom_cmd)
+            self.assertNotIn("--appid", custom_cmd)
+            self.assertTrue(res_steam["ok"])
+            self.assertIn("--appid", steam_cmd)
+            self.assertIn("1868140", steam_cmd)
+
+    def test_resolve_prefix_custom_non_compatdata_ignores_appid(self):
+        with tempfile.TemporaryDirectory() as d:
+            custom_pfx = Path(d) / "custom" / "pfx"
+            (custom_pfx / "drive_c").mkdir(parents=True)
+            with mock.patch("wandlinux.prefix.find_prefix") as find_mock:
+                resolved = decky_main._resolve_prefix(
+                    appid="3012345678",
+                    prefix_path=str(custom_pfx),
+                )
+            find_mock.assert_not_called()
+            self.assertEqual(resolved, custom_pfx.resolve())

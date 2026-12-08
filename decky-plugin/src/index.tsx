@@ -170,6 +170,31 @@ function StatusIcon({ ok }: { ok: boolean }) {
   );
 }
 
+function isWemodApp(app: { appid?: number | string; display_name?: string } | null | undefined): boolean {
+  if (!app) return false;
+  const appId = app.appid ? String(app.appid) : "";
+  let savedId = "";
+  try {
+    savedId = localStorage.getItem("wandlinux_wemod_shortcut_id") || "";
+  } catch {
+    savedId = "";
+  }
+  if (savedId && savedId !== "0" && appId === savedId) return true;
+  return app.display_name === WEMOD_SHORTCUT_NAME || app.display_name === "WandLinux (WeMod)";
+}
+
+function matchActiveGame(gamesList: RunningGame[], effectiveMainAppId: string): RunningGame | null {
+  if (effectiveMainAppId) {
+    const exact = gamesList.find((g) => g.appid === effectiveMainAppId);
+    if (exact) return exact;
+    if (gamesList.length === 1 && gamesList[0].kind === "umu" && !gamesList[0].appid) {
+      return gamesList[0];
+    }
+    return null;
+  }
+  return gamesList[0] ?? null;
+}
+
 function Content() {
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [games, setGames] = useState<RunningGame[]>([]);
@@ -181,12 +206,12 @@ function Content() {
   const [fallbackMscorlib, setFallbackMscorlib] = useState<MscorlibStatus | null>(null);
 
   const mainApp = Router.MainRunningApp;
-  const mainAppId = mainApp?.appid ? String(mainApp.appid) : "";
-  const activeGame =
-    (mainAppId ? games.find((g) => g.appid === mainAppId) : null) ??
-    (mainAppId ? null : games[0] ?? null);
-  const activeAppId = mainAppId || activeGame?.appid || "";
-  const activeName = mainApp?.display_name || activeGame?.name || "No game running";
+  const isWemodMain = isWemodApp(mainApp);
+  const effectiveMainAppId = isWemodMain ? "" : (mainApp?.appid ? String(mainApp.appid) : "");
+  const effectiveMainName = isWemodMain ? "" : (mainApp?.display_name || "");
+  const activeGame = matchActiveGame(games, effectiveMainAppId);
+  const activeAppId = effectiveMainAppId || activeGame?.appid || "";
+  const activeName = effectiveMainName || activeGame?.name || "No game running";
   const mscorlib = activeGame?.mscorlib ?? fallbackMscorlib;
 
   const refresh = useCallback(async () => {
@@ -200,8 +225,9 @@ function Content() {
       setGames(g);
       if (l?.command) setLaunchCmd(l.command);
 
-      const curMainId = Router.MainRunningApp?.appid ? String(Router.MainRunningApp.appid) : "";
-      const matched = curMainId ? g.find((t) => t.appid === curMainId) : g[0];
+      const curMain = Router.MainRunningApp;
+      const curMainId = isWemodApp(curMain) ? "" : (curMain?.appid ? String(curMain.appid) : "");
+      const matched = matchActiveGame(g, curMainId);
       if (matched && matched.mscorlib?.status === "unpatched") {
         const patched = await patchGame(matched.appid || "", matched.prefix || "");
         if (patched.ok && patched.mscorlib) {
@@ -224,7 +250,7 @@ function Content() {
     } catch (e) {
       notify("WandLinux", `Refresh failed: ${String(e)}`);
     }
-  }, [mainAppId]);
+  }, [effectiveMainAppId]);
 
   useEffect(() => {
     void refresh();

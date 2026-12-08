@@ -163,13 +163,18 @@ def launch_wemod(
     env = launch_env(wemod_exe)
     if "PROTON_VERSION" not in env:
         if proton is None:
+            pfx: Path | None = None
             try:
                 pfx = prefix.find_prefix(str(appid), steam_root)
-                proton = prefix.proton_for_prefix(pfx)
             except prefix.PrefixError:
-                proton = None
+                pfx = None
+            proton = prefix.resolve_proton(
+                appid=str(appid), wine_prefix=pfx, steam_root=steam_root
+            )
         if proton is not None:
-            env["PROTON_VERSION"] = proton.name
+            env["PROTON_VERSION"] = prefix.proton_display_name(
+                proton, steam_root=steam_root
+            )
     if str(appid).isdigit():
         env.setdefault("SteamAppId", str(appid))
         env.setdefault("SteamGameId", str(appid))

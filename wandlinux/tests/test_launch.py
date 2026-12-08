@@ -203,3 +203,25 @@ class UmuLaunchTests(unittest.TestCase):
             self.assertEqual(env["PROTON_VERSION"], "Proton 11.0")
             self.assertEqual(env["SteamAppId"], "1868140")
             self.assertEqual(env["SteamGameId"], "1868140")
+
+    def test_launch_wemod_uses_proton_display_name_and_resolve_proton(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            exe = root / "WeMod.exe"
+            exe.write_bytes(b"MZ")
+            steamapps = root / "steamapps"
+            proton = steamapps / "common" / "Proton - Experimental"
+            proton.mkdir(parents=True)
+            (steamapps / "appmanifest_1493710.acf").write_text(
+                '"AppState"\n{\n  "name" "Proton Experimental"\n  "installdir" "Proton - Experimental"\n}\n'
+            )
+            (root / "config").mkdir()
+            (root / "config/config.vdf").write_text(
+                '"CompatToolMapping" { "42" { "name" "proton_experimental" } }'
+            )
+            fake_proc = mock.Mock()
+            with mock.patch("wandlinux.launch.shutil.which", return_value="/usr/bin/protontricks-launch"), \
+                 mock.patch("wandlinux.launch._spawn", return_value=fake_proc) as spawn_mock:
+                launch.launch_wemod(42, exe, steam_root=root)
+            env = spawn_mock.call_args.args[1]
+            self.assertEqual(env["PROTON_VERSION"], "Proton Experimental")
