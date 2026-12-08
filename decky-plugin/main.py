@@ -70,6 +70,41 @@ def _find_wandlinux_bin(user_home: Path) -> str | None:
     return None
 
 
+def _running_game_display(appid: str = "", prefix_path: str = "") -> str | None:
+    """Find DISPLAY (e.g. :1 in gamescope) from the running game's /proc/*/environ."""
+    norm_pfx = prefix_path.rstrip("/") if prefix_path else ""
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return None
+    for pid in entries:
+        if not pid.isdigit():
+            continue
+        try:
+            raw = Path(f"/proc/{pid}/environ").read_bytes()
+        except OSError:
+            continue
+        env_map: dict[str, str] = {}
+        for item in raw.split(b"\x00"):
+            if b"=" in item:
+                k, v = item.split(b"=", 1)
+                env_map[k.decode("utf-8", "ignore")] = v.decode("utf-8", "ignore")
+        disp = env_map.get("DISPLAY")
+        if not disp:
+            continue
+        if appid and (
+            env_map.get("SteamAppId") == appid
+            or env_map.get("STEAM_COMPAT_APP_ID") == appid
+        ):
+            return disp
+        if norm_pfx:
+            compat = env_map.get("STEAM_COMPAT_DATA_PATH", "").rstrip("/")
+            wine_pfx = env_map.get("WINEPREFIX", "").rstrip("/")
+            if norm_pfx in (compat, f"{compat}/pfx", wine_pfx):
+                return disp
+    return None
+
+
 def _user_env(user_home: Path, uid: int) -> dict[str, str]:
     """Environment dict pointing HOME/XDG/display vars at the real user session."""
     env = os.environ.copy()
@@ -354,6 +389,9 @@ class Plugin:
             cmd.append("--no-autoquit")
 
         env = _user_env(user_home, uid)
+        game_disp = _running_game_display(str(appid), str(prefix_path))
+        if game_disp:
+            env["DISPLAY"] = game_disp
         if os.geteuid() == 0 and user and os.getuid() != uid:
             run_cmd = ["runuser", "-u", user, "--", *cmd]
         else:
@@ -375,6 +413,54 @@ class Plugin:
             }
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
+
+    async def prepare_prefix(
+        self,
+        appid: str = "",
+        prefix_path: str = "",
+        shared_login: bool = True,
+    ) -> dict[str, Any]:
+        """Auto-patch mscorlib.dll and link shared login for a game's prefix."""
+        _, user_home, _ = _target_user()
+        if not _ensure_wandlinux_importable(user_home):
+            return {"ok": False, "error": "wandlinux package not importable"}
+        from wandlinux import extract, patch, userdata
+
+        prev_home = os.environ.get("HOME")
+        prev_xdg = os.environ.get("XDG_DATA_HOME")
+        os.environ["HOME"] = str(user_home)
+        os.environ["XDG_DATA_HOME"] = str(user_home / ".local/share")
+        try:
+            pfx = _resolve_prefix(appid, prefix_path)
+            results = patch.patch_prefix(pfx, dry_run=False)
+            ok = any(r.status in ("patched", "already-ok") for r in results)
+            if shared_login:
+                app_dir = "WeMod"
+                try:
+                    shared = extract.find_shared_dir()
+                    if extract.detect_flavor(shared) == "wand":
+                        app_dir = "Wand"
+                except extract.ExtractError:
+                    pass
+                userdata.link_userdata(pfx, dry_run=False, app_dir=app_dir)
+            compat = pfx.parent if pfx.name == "pfx" else pfx
+            return {
+                "ok": ok,
+                "compatdata": str(compat),
+                "prefix": str(pfx),
+                "mscorlib": _inspect_mscorlib(pfx),
+            }
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+        finally:
+            if prev_home is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = prev_home
+            if prev_xdg is None:
+                os.environ.pop("XDG_DATA_HOME", None)
+            else:
+                os.environ["XDG_DATA_HOME"] = prev_xdg
 
     async def get_launch_option(self) -> dict[str, str]:
         _, user_home, _ = _target_user()
