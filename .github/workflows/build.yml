@@ -1,0 +1,142 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: [README.md, CHANGELOG.md, LICENSE, INSTALL.txt, .gitignore]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Looks for a successful PR check run from this repo that built exactly this
+  # tree. Found -> release reuses its artifact; not found -> build below.
+  find-build:
+    runs-on: ubuntu-latest # pinned 2026-12
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tree: ${{ steps.tree.outputs.tree }}
+      run-id: ${{ steps.lookup.outputs.run-id }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tree
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - id: lookup
+        name: Find a reusable PR build
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ steps.tree.outputs.tree }}
+          NEEDED: build-linux
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          first="${NEEDED%% *}"
+          runs=$(gh api "$repo/actions/artifacts?name=$first-$TREE&per_page=100" --jq \
+            '[.artifacts[] | select(.expired == false and .workflow_run.head_repository_id == .workflow_run.repository_id) | .workflow_run.id] | unique | reverse | .[]')
+          for id in $runs; do
+            ok=$(gh api "$repo/actions/runs/$id" --jq \
+              '.event == "pull_request" and .conclusion == "success" and (.path | startswith(".github/workflows/pr-check.yml")) and .head_repository.full_name == .repository.full_name')
+            [ "$ok" = true ] || continue
+            have=$(gh api "$repo/actions/runs/$id/artifacts?per_page=100" --jq '[.artifacts[] | select(.expired == false) | .name]')
+            complete=true
+            for n in $NEEDED; do
+              jq -e --arg n "$n-$TREE" 'any(.[]; . == $n)' <<<"$have" >/dev/null || complete=false
+            done
+            if [ "$complete" = true ]; then
+              echo "::notice::Reusing build from run $id ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id), tree $TREE"
+              echo "run-id=$id" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "::notice::No reusable PR build for tree $TREE; building"
+
+  build:
+    needs: find-build
+    if: needs.find-build.outputs.run-id == ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-build.yml
+
+  release:
+    needs: [find-build, build]
+    if: >-
+      ${{ !cancelled() && needs.find-build.result == 'success' &&
+          (needs.build.result == 'success' ||
+           (needs.build.result == 'skipped' && needs.find-build.outputs.run-id != '')) }}
+    runs-on: ubuntu-latest # pinned 2026-12
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+
+      - name: Resolve version
+        id: version
+        run: |
+          version=$(grep -m1 '^__version__' wandlinux/__init__.py | sed -E 's/__version__ = "(.*)"/\1/')
+          test -n "$version" || { echo "could not resolve __version__"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check if this version is already released
+        id: tag
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/v${{ steps.version.outputs.version }}" >/dev/null 2>&1; then
+            echo "::notice::v${{ steps.version.outputs.version }} is already released; built/verified only. Bump wandlinux/__init__.py to publish a new version"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download the PR build
+        if: steps.tag.outputs.exists == 'false' && needs.find-build.outputs.run-id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: build-linux-${{ needs.find-build.outputs.tree }}
+          path: dist
+          run-id: ${{ needs.find-build.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Download this run's build
+        if: steps.tag.outputs.exists == 'false' && needs.find-build.outputs.run-id == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: build-linux-${{ needs.find-build.outputs.tree }}
+          path: dist
+
+      - name: Check the bundle is there
+        if: steps.tag.outputs.exists == 'false'
+        run: test -f "dist/wandlinux-v${{ steps.version.outputs.version }}.tar.gz"
+
+      - name: Extract changelog section
+        if: steps.tag.outputs.exists == 'false'
+        run: |
+          scripts/release-notes.sh "${{ steps.version.outputs.version }}" > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            prev=$(git describe --tags --abbrev=0 2>/dev/null || true)
+            if [ -n "$prev" ]; then
+              git log "$prev..HEAD" --pretty=format:'- %s' > release-notes.md
+            else
+              git log --pretty=format:'- %s' -n 20 > release-notes.md
+            fi
+          fi
+          test -s release-notes.md || echo "Release ${{ steps.version.outputs.version }}" > release-notes.md
+          {
+            echo ""
+            echo "---"
+            echo "[Full changelog](${{ github.server_url }}/${{ github.repository }}/blob/main/CHANGELOG.md)"
+          } >> release-notes.md
+
+      - name: Draft release
+        if: steps.tag.outputs.exists == 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          tag_name: v${{ steps.version.outputs.version }}
+          name: ${{ steps.version.outputs.version }}
+          body_path: release-notes.md
+          files: dist/wandlinux-v${{ steps.version.outputs.version }}.tar.gz

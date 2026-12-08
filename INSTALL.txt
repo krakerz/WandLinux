@@ -1,0 +1,22 @@
+WandLinux — Quick Install
+
+Requirements:
+  - Python 3.11+ (stdlib only)
+  - protontricks-launch (from protontricks) on PATH
+  - Optional: umu-run (standalone Proton/umu prefixes)
+  - Optional: tkinter (for `wandlinux gui`: tk / python3-tk / python3-tkinter)
+
+Install (to ~/.local/bin and ~/.local/share/applications):
+  ./install.sh
+
+Custom prefix or skip desktop entry:
+  ./install.sh --prefix /path/to/prefix --no-desktop
+
+Uninstall:
+  ./install.sh --uninstall
+
+Verify:
+  wandlinux --version
+
+Project & full docs:
+  https://github.com/krakerz/WandLinux
