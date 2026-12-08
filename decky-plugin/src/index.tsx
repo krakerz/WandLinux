@@ -9,7 +9,7 @@ import {
   ToggleField,
 } from "@decky/ui";
 import { FaCheckCircle, FaExclamationTriangle } from "react-icons/fa";
-import { buildInjectedLaunchOption, stripInjectedLaunchOption } from "./steam-launch";
+import { buildInjectedLaunchOption, hasInjectedLaunchOption, stripInjectedLaunchOption } from "./steam-launch";
 
 interface MscorlibStatus {
   status: "patched" | "unpatched" | "missing" | "error";
@@ -61,6 +61,7 @@ const patchGame = callable<[string, string], ActionResult>("patch_game");
 const unpatchGame = callable<[string, string], ActionResult>("unpatch_game");
 const attachGame = callable<[string, string, string, boolean, boolean], ActionResult>("attach_game");
 const getLaunchOption = callable<[], { command: string }>("get_launch_option");
+const copyToClipboard = callable<[string], { ok: boolean; method?: string; error?: string }>("copy_to_clipboard");
 
 declare const SteamClient: {
   Apps?: {
@@ -77,6 +78,45 @@ function notify(title: string, body: string) {
     toaster.toast({ title, body });
   } catch {
     // ignore outside Decky runtime
+  }
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Steam CEF often denies navigator.clipboard in QAM; fall through.
+  }
+
+  let ta: HTMLTextAreaElement | null = null;
+  try {
+    ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    if (document.execCommand("copy")) {
+      return true;
+    }
+  } catch {
+    // Fall through to backend clipboard utility.
+  } finally {
+    ta?.remove();
+  }
+
+  try {
+    const res = await copyToClipboard(text);
+    return Boolean(res?.ok);
+  } catch {
+    return false;
   }
 }
 
@@ -214,15 +254,14 @@ function Content() {
   };
 
   const handleCopyLaunchOption = async () => {
-    try {
-      await navigator.clipboard.writeText(launchCmd);
+    if (await copyText(launchCmd)) {
       notify("WandLinux", "Copied launch option to clipboard.");
-    } catch {
-      notify("WandLinux", launchCmd);
+    } else {
+      notify("WandLinux", `Copy failed — use: ${launchCmd}`);
     }
   };
 
-  const isInjected = existingLaunchOpts.includes("wandlinux steam --");
+  const isInjected = hasInjectedLaunchOption(existingLaunchOpts);
   const canTarget = Boolean(activeAppId || activeGame?.prefix);
 
   return (

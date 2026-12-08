@@ -30,6 +30,16 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
                 res = await decky_main.Plugin().get_launch_option()
             self.assertEqual(res["command"], "/home/deck/.local/bin/wandlinux steam -- %command%")
 
+    async def test_get_launch_option_prefers_home_wrapper(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            wrapper = home / ".wandlinux"
+            wrapper.write_text("#!/bin/sh\n")
+            wrapper.chmod(0o755)
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)):
+                res = await decky_main.Plugin().get_launch_option()
+            self.assertEqual(res["command"], "~/.wandlinux %command%")
+
     async def test_get_prefix_status_missing_mscorlib(self):
         with tempfile.TemporaryDirectory() as d:
             pfx = Path(d) / "pfx"
@@ -45,3 +55,21 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
                 res = await decky_main.Plugin().attach_game()
             self.assertFalse(res["ok"])
             self.assertIn("required", res["error"])
+
+    async def test_copy_to_clipboard_requires_text(self):
+        res = await decky_main.Plugin().copy_to_clipboard("")
+        self.assertFalse(res["ok"])
+        self.assertIn("required", res["error"])
+
+    async def test_copy_to_clipboard_uses_wl_copy(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake_proc = mock.Mock(returncode=0, stderr="")
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", Path(d), 1000)), \
+                 mock.patch.object(decky_main, "_user_env", return_value={"WAYLAND_DISPLAY": "gamescope-0"}), \
+                 mock.patch.object(decky_main.shutil, "which", side_effect=lambda b: "/usr/bin/wl-copy" if b == "wl-copy" else None), \
+                 mock.patch.object(decky_main.subprocess, "run", return_value=fake_proc) as run_mock:
+                res = await decky_main.Plugin().copy_to_clipboard("wandlinux steam -- %command%")
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["method"], "wl-copy")
+            run_mock.assert_called_once()
+            self.assertEqual(run_mock.call_args.kwargs["input"], "wandlinux steam -- %command%")

@@ -65,6 +65,9 @@ fi
 
 if [ "$uninstall" -eq 1 ]; then
     rm -f "$bin_dir/wandlinux" "$desktop_dir/wandlinux.desktop"
+    if [ "$prefix" = "$default_prefix" ]; then
+        rm -f "$HOME/.wandlinux"
+    fi
     rm -rf "$app_dir"
     echo "Removed WandLinux from $prefix"
     exit 0
@@ -96,6 +99,20 @@ chmod 755 "$app_dir/bin/wandlinux"
 
 ln -sfn "$app_dir/bin/wandlinux" "$bin_dir/wandlinux"
 echo "Installed wandlinux -> $bin_dir/wandlinux"
+
+if [ "$prefix" = "$default_prefix" ]; then
+    cat > "$HOME/.wandlinux" <<EOF
+#!/bin/sh
+case "\${1:-}" in
+    ""|-h|--help|--version)
+        exec "$bin_dir/wandlinux" "\$@"
+        ;;
+esac
+exec "$bin_dir/wandlinux" steam -- "\$@"
+EOF
+    chmod 755 "$HOME/.wandlinux"
+    echo "Installed Steam wrapper -> $HOME/.wandlinux (Launch Option: ~/.wandlinux %command%)"
+fi
 
 if [ "$install_desktop" -eq 1 ]; then
     mkdir -p "$desktop_dir"

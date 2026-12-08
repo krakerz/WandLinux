@@ -6,8 +6,11 @@ Requirements:
   - Optional: umu-run (standalone Proton/umu prefixes)
   - Optional: tkinter (for `wandlinux gui`: tk / python3-tk / python3-tkinter)
 
-Install (to ~/.local/bin and ~/.local/share/applications):
+Install (to ~/.local/bin, ~/.local/share/applications, and ~/.wandlinux):
   ./install.sh
+
+Steam Launch Option (after default install):
+  ~/.wandlinux %command%
 
 Custom prefix or skip desktop entry:
   ./install.sh --prefix /path/to/prefix --no-desktop
