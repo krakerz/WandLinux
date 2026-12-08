@@ -74,3 +74,17 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res["method"], "wl-copy")
             run_mock.assert_called_once()
             self.assertEqual(run_mock.call_args.kwargs["input"], "wandlinux steam -- %command%")
+
+    async def test_prepare_prefix_patches_and_returns_compatdata(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            compat = home / "compatdata" / "1868140"
+            pfx = compat / "pfx"
+            (pfx / "drive_c").mkdir(parents=True)
+            fake_res = mock.Mock(path=pfx / "mscorlib.dll", status="patched", message="ok")
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main, "_ensure_wandlinux_importable", return_value=True), \
+                 mock.patch("wandlinux.patch.patch_prefix", return_value=[fake_res]):
+                res = await decky_main.Plugin().prepare_prefix(prefix_path=str(pfx), shared_login=False)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["compatdata"], str(compat))
