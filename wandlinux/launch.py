@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import extract
+from . import extract, prefix
 
 DEFAULT_GRACE_SECONDS = 0.75
 
@@ -146,6 +146,8 @@ def launch_wemod(
     wemod_exe: Path,
     extra_args: list[str] | None = None,
     grace_seconds: float = DEFAULT_GRACE_SECONDS,
+    proton: Path | None = None,
+    steam_root: Path | None = None,
 ) -> subprocess.Popen:
     """Start WeMod detached. Raise if protontricks-launch fails immediately.
 
@@ -158,8 +160,18 @@ def launch_wemod(
         raise LaunchError("protontricks-launch not found on PATH (install protontricks)")
     if not Path(wemod_exe).is_file():
         raise LaunchError(f"WeMod.exe not found: {wemod_exe} (run `wandlinux setup`)")
+    env = launch_env(wemod_exe)
+    if "PROTON_VERSION" not in env:
+        if proton is None:
+            try:
+                pfx = prefix.find_prefix(str(appid), steam_root)
+                proton = prefix.proton_for_prefix(pfx)
+            except prefix.PrefixError:
+                proton = None
+        if proton is not None:
+            env["PROTON_VERSION"] = proton.name
     return _spawn(
         build_command(appid, wemod_exe, extra_args or []),
-        launch_env(wemod_exe),
+        env,
         grace_seconds,
     )

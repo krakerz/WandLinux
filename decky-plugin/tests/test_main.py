@@ -88,3 +88,29 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
                 res = await decky_main.Plugin().prepare_prefix(prefix_path=str(pfx), shared_login=False)
             self.assertTrue(res["ok"])
             self.assertEqual(res["compatdata"], str(compat))
+
+    async def test_prepare_prefix_standalone_uninitialized(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main, "_ensure_wandlinux_importable", return_value=True):
+                res = await decky_main.Plugin().prepare_prefix(shared_login=False)
+            self.assertTrue(res["ok"])
+            self.assertFalse(res["initialized"])
+            self.assertEqual(res["compatdata"], str(home / ".local/share/wandlinux/prefix"))
+
+    def test_find_shortcut_by_exe(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cfg = root / "userdata" / "12345" / "config"
+            cfg.mkdir(parents=True)
+            vdf = (
+                b"\x000\x00\x02appid\x00\x78\x56\x34\x12"
+                b"\x01AppName\x00WeMod\x00"
+                b'\x01Exe\x00"/home/deck/.local/share/wandlinux/wemod-11.6.0/WeMod.exe"\x00'
+            )
+            (cfg / "shortcuts.vdf").write_bytes(vdf)
+            found = decky_main._find_shortcut_by_exe(
+                root, "/home/deck/.local/share/wandlinux/wemod-11.6.0/WeMod.exe"
+            )
+            self.assertEqual(found, 0x12345678)

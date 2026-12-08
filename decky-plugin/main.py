@@ -12,7 +12,9 @@ from __future__ import annotations
 import json
 import os
 import pwd
+import re
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -139,6 +141,32 @@ def _plugin_version() -> str | None:
         return None
 
 
+def _find_shortcut_by_exe(steam_root: Path, exe_path: str) -> int | None:
+    """Return the 32-bit shortcut AppID whose Exe in shortcuts.vdf matches exe_path."""
+    target = exe_path.strip().strip('"')
+    if not target:
+        return None
+    userdata = steam_root / "userdata"
+    if not userdata.is_dir():
+        return None
+    for vdf in userdata.glob("*/config/shortcuts.vdf"):
+        try:
+            data = vdf.read_bytes()
+        except OSError:
+            continue
+        # Each shortcut entry starts with \x00<index>\x00 and holds \x02appid\x00<4B> and \x01Exe\x00<str>\x00.
+        appids = [(m.start(), struct.unpack("<I", m.group(1))[0]) for m in re.finditer(rb"\x02appid\x00([\x00-\xff]{4})", data)]
+        for idx, (pos, appid) in enumerate(appids):
+            end = appids[idx + 1][0] if idx + 1 < len(appids) else len(data)
+            chunk = data[pos:end]
+            m = re.search(rb"\x01[Ee]xe\x00([^\x00]+)\x00", chunk)
+            if m:
+                exe = m.group(1).decode("utf-8", "ignore").strip().strip('"')
+                if exe == target:
+                    return appid
+    return None
+
+
 def _inspect_mscorlib(pfx: Path) -> dict[str, Any]:
     """Inspect mscorlib.dll status in pfx without modifying files."""
     from wandlinux import patch
@@ -260,6 +288,7 @@ class Plugin:
             "user_home": str(user_home),
             "uid": uid,
             "plugin_version": _plugin_version(),
+            "standalone_prefix": str(user_home / ".local/share/wandlinux/prefix"),
             "wandlinux": {
                 "ok": importable,
                 "version": wand_version,
@@ -414,24 +443,60 @@ class Plugin:
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
 
+    async def find_wemod_shortcut(self, exe_path: str = "") -> dict[str, Any]:
+        """Look up an existing Steam shortcut matching exe_path in shortcuts.vdf."""
+        _, user_home, _ = _target_user()
+        if not _ensure_wandlinux_importable(user_home):
+            return {"appid": None}
+        from wandlinux import prefix
+
+        prev_home = os.environ.get("HOME")
+        os.environ["HOME"] = str(user_home)
+        try:
+            steam_root = prefix.find_steam_root()
+            appid = _find_shortcut_by_exe(steam_root, exe_path)
+            return {"appid": appid}
+        except Exception:  # noqa: BLE001
+            return {"appid": None}
+        finally:
+            if prev_home is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = prev_home
+
     async def prepare_prefix(
         self,
         appid: str = "",
         prefix_path: str = "",
         shared_login: bool = True,
     ) -> dict[str, Any]:
-        """Auto-patch mscorlib.dll and link shared login for a game's prefix."""
+        """Auto-patch mscorlib.dll and link shared login for a game or standalone prefix."""
         _, user_home, _ = _target_user()
         if not _ensure_wandlinux_importable(user_home):
             return {"ok": False, "error": "wandlinux package not importable"}
-        from wandlinux import extract, patch, userdata
+        from wandlinux import extract, patch, prefix, userdata
 
         prev_home = os.environ.get("HOME")
         prev_xdg = os.environ.get("XDG_DATA_HOME")
         os.environ["HOME"] = str(user_home)
         os.environ["XDG_DATA_HOME"] = str(user_home / ".local/share")
         try:
-            pfx = _resolve_prefix(appid, prefix_path)
+            if not appid and not prefix_path:
+                compat = user_home / ".local/share/wandlinux/prefix"
+                compat.mkdir(parents=True, exist_ok=True)
+                pfx = compat / "pfx"
+                if not (pfx / "drive_c").is_dir():
+                    return {
+                        "ok": True,
+                        "compatdata": str(compat),
+                        "prefix": str(pfx),
+                        "initialized": False,
+                        "proton_name": None,
+                        "mscorlib": None,
+                    }
+            else:
+                pfx = _resolve_prefix(appid, prefix_path)
+
             results = patch.patch_prefix(pfx, dry_run=False)
             ok = any(r.status in ("patched", "already-ok") for r in results)
             if shared_login:
@@ -444,10 +509,13 @@ class Plugin:
                     pass
                 userdata.link_userdata(pfx, dry_run=False, app_dir=app_dir)
             compat = pfx.parent if pfx.name == "pfx" else pfx
+            proton_dir = prefix.proton_for_prefix(pfx)
             return {
                 "ok": ok,
                 "compatdata": str(compat),
                 "prefix": str(pfx),
+                "initialized": True,
+                "proton_name": proton_dir.name if proton_dir else None,
                 "mscorlib": _inspect_mscorlib(pfx),
             }
         except Exception as e:  # noqa: BLE001

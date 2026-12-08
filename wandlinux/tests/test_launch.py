@@ -188,3 +188,16 @@ class UmuLaunchTests(unittest.TestCase):
         with mock.patch("wandlinux.launch.shutil.which", return_value=None):
             with self.assertRaises(launch.LaunchError):
                 launch.launch_wemod_umu(Path("/g"), Path("/p"), Path("/x/WeMod.exe"))
+
+    def test_launch_wemod_sets_proton_version(self):
+        with tempfile.TemporaryDirectory() as t:
+            exe = Path(t) / "WeMod.exe"
+            exe.write_bytes(b"MZ")
+            fake_proc = mock.Mock()
+            with mock.patch("wandlinux.launch.shutil.which", return_value="/usr/bin/protontricks-launch"), \
+                 mock.patch("wandlinux.launch._spawn", return_value=fake_proc) as spawn_mock:
+                launch.launch_wemod(
+                    1868140, exe, proton=Path("/steam/common/Proton 11.0")
+                )
+            env = spawn_mock.call_args.args[1]
+            self.assertEqual(env["PROTON_VERSION"], "Proton 11.0")
