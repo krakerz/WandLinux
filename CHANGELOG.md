@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-08
+
+### Added
+
+- `wandlinux attach` now supports `--auto` (auto-detect the currently running
+  Proton/umu game) and `--wait` (wait for WeMod to exit so Steam keeps a
+  non-Steam shortcut marked as running).
+- Decky plugin (`decky-plugin/src/index.tsx`, `decky-plugin/src/steam-launch.ts`)
+  now creates/updates a `"WandLinux (WeMod)"` non-Steam shortcut in Steam via
+  `SteamClient.Apps.AddShortcut` and launches it with `SteamClient.Apps.RunGame`
+  so WeMod gets its own gamescope window in the STEAM menu.
+- Decky plugin **Health Check** now displays both the Decky plugin version
+  (`package.json`) and the installed WandLinux version.
+
 ## [0.8.0] - 2026-12-08
 
 ### Added

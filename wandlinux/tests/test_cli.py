@@ -161,6 +161,27 @@ class CliTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("--prefix", err)
 
+    def test_attach_auto_no_running_errors(self):
+        with mock.patch("wandlinux.targets.running_targets", return_value=[]):
+            rc, _out, err = run_cli(["attach", "--auto", "--dry-run"])
+        self.assertEqual(rc, 2)
+        self.assertIn("no running", err)
+
+    def test_attach_wait_waits_for_process(self):
+        with tempfile.TemporaryDirectory() as d:
+            pfx = self._umu_prefix(Path(d))
+            proton = Path(d) / "proton"
+            proton.mkdir()
+            fake_proc = mock.Mock()
+            with mock.patch.object(cli, "_wemod_exe", return_value=Path("/nonexistent/WeMod.exe")), \
+                 mock.patch.object(cli.launch, "launch_wemod_umu", return_value=fake_proc), \
+                 mock.patch.object(cli.watch, "spawn_watcher", return_value=True):
+                rc, _out, _err = run_cli(
+                    ["attach", "--no-shared-login", "--prefix", str(pfx), "--proton", str(proton), "--wait"]
+                )
+            self.assertEqual(rc, 0)
+            fake_proc.wait.assert_called_once()
+
     def test_attach_prefix_with_proton_dry_run(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

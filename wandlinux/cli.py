@@ -65,6 +65,16 @@ def build_parser() -> argparse.ArgumentParser:
         "(default: the one that created the prefix)",
     )
     a.add_argument("--gameid", help="non-Steam: GAMEID passed to umu-run (default: umu's default)")
+    a.add_argument(
+        "--auto",
+        action="store_true",
+        help="auto-detect the currently running Proton or umu game",
+    )
+    a.add_argument(
+        "--wait",
+        action="store_true",
+        help="wait for WeMod to exit (keeps Steam non-Steam shortcut marked running)",
+    )
     a.add_argument("extra", nargs="*", help="extra chromium args after --")
 
     st = sub.add_parser("steam", parents=[common], help="[mode 1] Steam launch wrapper: wandlinux steam -- %%command%%")
@@ -147,9 +157,9 @@ def _prepare(
         say("  WeMod will start once the game is running")
         return 0
     if umu:
-        launch.launch_wemod_umu(pfx, umu[0], exe, extra, umu[1])
+        proc = launch.launch_wemod_umu(pfx, umu[0], exe, extra, umu[1])
     else:
-        launch.launch_wemod(appid, exe, extra)
+        proc = launch.launch_wemod(appid, exe, extra)
     if getattr(args, "no_autoquit", False):
         say("  auto-quit: disabled")
     elif umu and not marker:
@@ -163,6 +173,8 @@ def _prepare(
             if spawned
             else "  auto-quit: watcher already running"
         )
+    if getattr(args, "wait", False):
+        proc.wait()
     return 0
 
 
@@ -187,6 +199,20 @@ def cmd_setup(args, say=_say) -> int:
 
 
 def cmd_attach(args, extra, say=_say) -> int:
+    if not args.appid and not args.prefix and getattr(args, "auto", False):
+        from . import targets
+
+        running = targets.running_targets(args.steam_root)
+        if not running:
+            say("error: no running Proton or umu game found", True)
+            return 2
+        t = running[0]
+        if t.kind == "steam" and t.appid:
+            args.appid = t.appid
+        else:
+            args.prefix = str(t.prefix)
+            if not getattr(args, "game_exe", None) and t.exes:
+                args.game_exe = t.exes[0]
     if args.appid:
         pfx = prefix.find_prefix(args.appid, args.steam_root, args.prefix)
         return _prepare(args.appid, pfx, args, extra, args.dry_run, say=say)

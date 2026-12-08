@@ -9,6 +9,7 @@ Bridges the Quick Access Menu frontend to the WandLinux Python package/CLI:
 
 from __future__ import annotations
 
+import json
 import os
 import pwd
 import shutil
@@ -92,6 +93,15 @@ def _user_env(user_home: Path, uid: int) -> dict[str, str]:
         elif Path("/tmp/.X11-unix/X1").exists():
             env["DISPLAY"] = ":1"
     return env
+
+
+def _plugin_version() -> str | None:
+    try:
+        pkg = json.loads((Path(__file__).resolve().parent / "package.json").read_text())
+        ver = pkg.get("version")
+        return str(ver) if ver else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _inspect_mscorlib(pfx: Path) -> dict[str, Any]:
@@ -212,7 +222,9 @@ class Plugin:
 
         return {
             "user": user,
+            "user_home": str(user_home),
             "uid": uid,
+            "plugin_version": _plugin_version(),
             "wandlinux": {
                 "ok": importable,
                 "version": wand_version,
