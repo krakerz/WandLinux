@@ -31,7 +31,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TREE: ${{ steps.tree.outputs.tree }}
-          NEEDED: build-linux
+          NEEDED: build-linux build-decky
         run: |
           repo="repos/$GITHUB_REPOSITORY"
           first="${NEEDED%% *}"
@@ -101,6 +101,15 @@ jobs:
           run-id: ${{ needs.find-build.outputs.run-id }}
           github-token: ${{ github.token }}
 
+      - name: Download the PR Decky build
+        if: steps.tag.outputs.exists == 'false' && needs.find-build.outputs.run-id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: build-decky-${{ needs.find-build.outputs.tree }}
+          path: dist
+          run-id: ${{ needs.find-build.outputs.run-id }}
+          github-token: ${{ github.token }}
+
       - name: Download this run's build
         if: steps.tag.outputs.exists == 'false' && needs.find-build.outputs.run-id == ''
         uses: actions/download-artifact@v4
@@ -108,9 +117,18 @@ jobs:
           name: build-linux-${{ needs.find-build.outputs.tree }}
           path: dist
 
-      - name: Check the bundle is there
+      - name: Download this run's Decky build
+        if: steps.tag.outputs.exists == 'false' && needs.find-build.outputs.run-id == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: build-decky-${{ needs.find-build.outputs.tree }}
+          path: dist
+
+      - name: Check the bundles are there
         if: steps.tag.outputs.exists == 'false'
-        run: test -f "dist/wandlinux-v${{ steps.version.outputs.version }}.tar.gz"
+        run: |
+          test -f "dist/wandlinux-v${{ steps.version.outputs.version }}.tar.gz"
+          test -f "dist/wandlinux-decky-v${{ steps.version.outputs.version }}.zip"
 
       - name: Extract changelog section
         if: steps.tag.outputs.exists == 'false'
@@ -139,4 +157,6 @@ jobs:
           tag_name: v${{ steps.version.outputs.version }}
           name: ${{ steps.version.outputs.version }}
           body_path: release-notes.md
-          files: dist/wandlinux-v${{ steps.version.outputs.version }}.tar.gz
+          files: |
+            dist/wandlinux-v${{ steps.version.outputs.version }}.tar.gz
+            dist/wandlinux-decky-v${{ steps.version.outputs.version }}.zip

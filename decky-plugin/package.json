@@ -1,0 +1,23 @@
+{
+  "name": "wandlinux-decky",
+  "version": "0.7.0",
+  "description": "Decky Loader plugin for WandLinux",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "rollup -c",
+    "watch": "rollup -c -w",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@decky/api": "^1.0.0",
+    "@decky/ui": "^4.1.0",
+    "react-icons": "^5.0.0"
+  },
+  "devDependencies": {
+    "@decky/rollup": "^1.0.0",
+    "@types/react": "^18.2.0",
+    "react": "^18.2.0",
+    "rollup": "^4.0.0",
+    "typescript": "^5.4.0"
+  }
+}

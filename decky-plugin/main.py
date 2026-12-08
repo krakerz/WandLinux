@@ -1,0 +1,364 @@
+"""Decky Loader backend for WandLinux.
+
+Bridges the Quick Access Menu frontend to the WandLinux Python package/CLI:
+- Detects running Proton/umu games
+- Checks setup & runtime health (WandLinux, WeMod build, protontricks, umu-run)
+- Inspects, patches, and restores mscorlib.dll in a game's prefix
+- Attaches WeMod into a running game as the logged-in desktop/Deck user
+"""
+
+from __future__ import annotations
+
+import os
+import pwd
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+try:
+    import decky  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - local unit tests
+    decky = None
+
+
+def _target_user() -> tuple[str, Path, int]:
+    """Return (username, home_dir, uid) for the active Steam/Deck user."""
+    user = getattr(decky, "DECKY_USER", None) or os.environ.get("SUDO_USER") or os.environ.get("USER") or ""
+    home_env = getattr(decky, "DECKY_USER_HOME", None)
+    if user:
+        try:
+            pw = pwd.getpwnam(user)
+            return pw.pw_name, Path(home_env or pw.pw_dir), pw.pw_uid
+        except KeyError:
+            pass
+    home = Path(home_env) if home_env else Path.home()
+    return user or home.name, home, os.getuid()
+
+
+def _ensure_wandlinux_importable(user_home: Path) -> bool:
+    """Add likely WandLinux locations to sys.path and try importing wandlinux."""
+    candidates = [
+        Path(__file__).resolve().parent.parent,
+        user_home / ".local/lib/wandlinux",
+        Path("/usr/local/lib/wandlinux"),
+    ]
+    for cand in candidates:
+        if (cand / "wandlinux" / "__init__.py").is_file() and str(cand) not in sys.path:
+            sys.path.insert(0, str(cand))
+    try:
+        import wandlinux  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _find_wandlinux_bin(user_home: Path) -> str | None:
+    """Locate the wandlinux executable (PATH or user ~/.local/bin)."""
+    found = shutil.which("wandlinux")
+    if found:
+        return found
+    for cand in (
+        user_home / ".local/bin/wandlinux",
+        Path(__file__).resolve().parent.parent / "bin/wandlinux",
+        Path("/usr/local/bin/wandlinux"),
+    ):
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
+
+
+def _user_env(user_home: Path, uid: int) -> dict[str, str]:
+    """Environment dict pointing HOME/XDG/display vars at the real user session."""
+    env = os.environ.copy()
+    env["HOME"] = str(user_home)
+    env.setdefault("XDG_DATA_HOME", str(user_home / ".local/share"))
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    if "DBUS_SESSION_BUS_ADDRESS" not in env:
+        bus = Path(env["XDG_RUNTIME_DIR"]) / "bus"
+        if bus.exists():
+            env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
+    if "DISPLAY" not in env and not env.get("WAYLAND_DISPLAY"):
+        # Common gamescope / Xorg defaults on SteamOS
+        if Path("/tmp/.X11-unix/X0").exists():
+            env["DISPLAY"] = ":0"
+        elif Path("/tmp/.X11-unix/X1").exists():
+            env["DISPLAY"] = ":1"
+    return env
+
+
+def _inspect_mscorlib(pfx: Path) -> dict[str, Any]:
+    """Inspect mscorlib.dll status in pfx without modifying files."""
+    from wandlinux import patch
+
+    for target in patch.target_files(pfx):
+        if not target.is_file():
+            continue
+        try:
+            data = target.read_bytes()
+            ver = patch.read_version(data)
+            ok = patch.version_ok(ver)
+            has_bak = patch._find_backup(target) is not None  # noqa: SLF001
+            return {
+                "status": "patched" if ok else "unpatched",
+                "version": patch.fmt_version(ver),
+                "has_backup": has_bak,
+                "path": str(target),
+            }
+        except (patch.PatchError, OSError) as e:
+            return {
+                "status": "error",
+                "version": "",
+                "has_backup": False,
+                "path": str(target),
+                "error": str(e),
+            }
+    return {"status": "missing", "version": "", "has_backup": False, "path": ""}
+
+
+def _resolve_prefix(appid: str = "", prefix_path: str = "", steam_root: Path | None = None) -> Path:
+    from wandlinux import prefix
+
+    if appid:
+        return prefix.find_prefix(appid, steam_root, prefix_path or None)
+    if prefix_path:
+        return prefix.resolve_wine_prefix(prefix_path)
+    raise prefix.PrefixError("appid or prefix_path is required")
+
+
+class Plugin:
+    async def _main(self):
+        _, user_home, _ = _target_user()
+        _ensure_wandlinux_importable(user_home)
+        if decky:
+            decky.logger.info("WandLinux Decky plugin loaded")
+
+    async def _unload(self):
+        if decky:
+            decky.logger.info("WandLinux Decky plugin unloaded")
+
+    async def health_check(self) -> dict[str, Any]:
+        user, user_home, uid = _target_user()
+        importable = _ensure_wandlinux_importable(user_home)
+        bin_path = _find_wandlinux_bin(user_home)
+
+        wemod_info: dict[str, Any] = {
+            "ok": False,
+            "name": None,
+            "flavor": None,
+            "supported": False,
+            "path": None,
+            "error": None,
+        }
+        steam_root: str | None = None
+        wand_version: str | None = None
+
+        if importable:
+            import wandlinux
+            from wandlinux import extract, prefix
+
+            wand_version = getattr(wandlinux, "__version__", None)
+            prev_xdg = os.environ.get("XDG_DATA_HOME")
+            prev_home = os.environ.get("HOME")
+            try:
+                os.environ["HOME"] = str(user_home)
+                os.environ["XDG_DATA_HOME"] = str(user_home / ".local/share")
+                try:
+                    shared = extract.find_shared_dir()
+                    if not extract.is_populated(shared):
+                        raise extract.ExtractError(f"WeMod not set up at {shared}")
+                    flavor = extract.detect_flavor(shared)
+                    wemod_info = {
+                        "ok": True,
+                        "name": shared.name,
+                        "flavor": flavor,
+                        "supported": flavor == "wemod",
+                        "path": str(shared),
+                        "error": None,
+                    }
+                except extract.ExtractError as e:
+                    wemod_info["error"] = str(e)
+                try:
+                    steam_root = str(prefix.find_steam_root())
+                except prefix.PrefixError:
+                    steam_root = None
+            finally:
+                if prev_xdg is None:
+                    os.environ.pop("XDG_DATA_HOME", None)
+                else:
+                    os.environ["XDG_DATA_HOME"] = prev_xdg
+                if prev_home is None:
+                    os.environ.pop("HOME", None)
+                else:
+                    os.environ["HOME"] = prev_home
+
+        protontricks = shutil.which("protontricks-launch") or (
+            str(user_home / ".local/bin/protontricks-launch")
+            if (user_home / ".local/bin/protontricks-launch").is_file()
+            else None
+        )
+        umu_run = shutil.which("umu-run") or (
+            str(user_home / ".local/bin/umu-run")
+            if (user_home / ".local/bin/umu-run").is_file()
+            else None
+        )
+
+        return {
+            "user": user,
+            "uid": uid,
+            "wandlinux": {
+                "ok": importable,
+                "version": wand_version,
+                "bin": bin_path,
+            },
+            "wemod": wemod_info,
+            "protontricks": protontricks,
+            "umu_run": umu_run,
+            "steam_root": steam_root,
+        }
+
+    async def get_running_games(self) -> list[dict[str, Any]]:
+        _, user_home, _ = _target_user()
+        if not _ensure_wandlinux_importable(user_home):
+            return []
+        from wandlinux import prefix, targets
+
+        prev_home = os.environ.get("HOME")
+        try:
+            os.environ["HOME"] = str(user_home)
+            try:
+                steam_root = prefix.find_steam_root()
+            except prefix.PrefixError:
+                steam_root = None
+            running = targets.running_targets(steam_root=steam_root)
+            out = []
+            for t in running:
+                out.append(
+                    {
+                        "name": t.name,
+                        "kind": t.kind,
+                        "appid": t.appid or "",
+                        "prefix": str(t.prefix),
+                        "wemod_running": t.wemod_running,
+                        "exes": list(t.exes),
+                        "mscorlib": _inspect_mscorlib(t.prefix),
+                    }
+                )
+            return out
+        finally:
+            if prev_home is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = prev_home
+
+    async def get_prefix_status(self, appid: str = "", prefix_path: str = "") -> dict[str, Any]:
+        _, user_home, _ = _target_user()
+        if not _ensure_wandlinux_importable(user_home):
+            return {"ok": False, "error": "wandlinux package not found"}
+        prev_home = os.environ.get("HOME")
+        try:
+            os.environ["HOME"] = str(user_home)
+            pfx = _resolve_prefix(appid, prefix_path)
+            return {"ok": True, "prefix": str(pfx), "mscorlib": _inspect_mscorlib(pfx)}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+        finally:
+            if prev_home is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = prev_home
+
+    async def patch_game(self, appid: str = "", prefix_path: str = "") -> dict[str, Any]:
+        return await self._toggle_patch(appid, prefix_path, undo=False)
+
+    async def unpatch_game(self, appid: str = "", prefix_path: str = "") -> dict[str, Any]:
+        return await self._toggle_patch(appid, prefix_path, undo=True)
+
+    async def _toggle_patch(self, appid: str, prefix_path: str, undo: bool) -> dict[str, Any]:
+        _, user_home, _ = _target_user()
+        if not _ensure_wandlinux_importable(user_home):
+            return {"ok": False, "error": "wandlinux package not found"}
+        from wandlinux import patch
+
+        prev_home = os.environ.get("HOME")
+        try:
+            os.environ["HOME"] = str(user_home)
+            pfx = _resolve_prefix(appid, prefix_path)
+            fn = patch.unpatch_prefix if undo else patch.patch_prefix
+            results = fn(pfx, dry_run=False)
+            ok = any(r.status in ("patched", "already-ok", "restored") for r in results)
+            return {
+                "ok": ok,
+                "results": [
+                    {"path": str(r.path), "status": r.status, "message": r.message}
+                    for r in results
+                ],
+                "mscorlib": _inspect_mscorlib(pfx),
+            }
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+        finally:
+            if prev_home is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = prev_home
+
+    async def attach_game(
+        self,
+        appid: str = "",
+        prefix_path: str = "",
+        game_exe: str = "",
+        shared_login: bool = True,
+        autoquit: bool = True,
+    ) -> dict[str, Any]:
+        user, user_home, uid = _target_user()
+        bin_path = _find_wandlinux_bin(user_home)
+        if bin_path:
+            cmd = [bin_path, "attach"]
+        elif _ensure_wandlinux_importable(user_home):
+            cmd = [sys.executable, "-m", "wandlinux", "attach"]
+        else:
+            return {"ok": False, "error": "wandlinux CLI not found"}
+
+        if appid:
+            cmd += ["--appid", str(appid)]
+        elif prefix_path:
+            cmd += ["--prefix", str(prefix_path)]
+        else:
+            return {"ok": False, "error": "appid or prefix_path is required"}
+
+        if game_exe:
+            cmd += ["--game-exe", game_exe]
+        if not shared_login:
+            cmd.append("--no-shared-login")
+        if not autoquit:
+            cmd.append("--no-autoquit")
+
+        env = _user_env(user_home, uid)
+        if os.geteuid() == 0 and user and os.getuid() != uid:
+            run_cmd = ["runuser", "-u", user, "--", *cmd]
+        else:
+            run_cmd = cmd
+
+        try:
+            proc = subprocess.run(
+                run_cmd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            return {
+                "ok": proc.returncode == 0,
+                "returncode": proc.returncode,
+                "stdout": proc.stdout.strip(),
+                "stderr": proc.stderr.strip(),
+            }
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
+    async def get_launch_option(self) -> dict[str, str]:
+        _, user_home, _ = _target_user()
+        bin_path = _find_wandlinux_bin(user_home) or "wandlinux"
+        return {"command": f"{bin_path} steam -- %command%"}
