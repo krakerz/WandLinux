@@ -7,11 +7,13 @@ name = "wandlinux"
 dynamic = ["version"]
 description = "Run genuine WeMod 11.6 in a game's Proton prefix using wine-mono."
 readme = "README.md"
+license = {text = "MIT"}
 requires-python = ">=3.11"
 dependencies = []
 keywords = ["wemod", "proton", "steam", "linux", "wine", "trainer"]
 classifiers = [
     "Environment :: Console",
+    "Environment :: X11 Applications",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Topic :: Games/Entertainment",

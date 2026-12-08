@@ -79,14 +79,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     for name, hlp in (("patch", "patch mscorlib only"), ("unpatch", "restore mscorlib backups")):
         sp = sub.add_parser(name, help=hlp, parents=[common])
-        prefix_opts(sp)
+        prefix_opts(sp, appid_required=False)
+    sub.add_parser("gui", help="open the graphical interface (needs tkinter)")
     return p
 
 
-def _report(results: list[patch.Result]) -> bool:
+def _say(msg: str, error: bool = False) -> None:
+    """Default output sink: the CLI's stdout/stderr (resolved per call)."""
+    print(msg, file=sys.stderr if error else sys.stdout)
+
+
+def _report(results: list[patch.Result], say=_say) -> bool:
     ok = False
     for r in results:
-        print(f"  mscorlib [{r.status}] {r.path}: {r.message}")
+        say(f"  mscorlib [{r.status}] {r.path}: {r.message}")
         ok = ok or r.status in ("patched", "already-ok", "restored")
     return ok
 
@@ -107,26 +113,27 @@ def _prepare(
     dry: bool,
     defer: bool = False,
     umu: tuple[Path, str | None] | None = None,
+    say=_say,
 ) -> int:
-    print(f"[1/4] prefix: {pfx} (appid {appid})")
-    print("[2/4] patching mscorlib version")
-    if not _report(patch.patch_prefix(pfx, dry)):
-        print("error: no mscorlib.dll could be patched or verified", file=sys.stderr)
+    say(f"[1/4] prefix: {pfx} (appid {appid})")
+    say("[2/4] patching mscorlib version")
+    if not _report(patch.patch_prefix(pfx, dry), say):
+        say("error: no mscorlib.dll could be patched or verified", True)
         return 1
     exe = _wemod_exe(args.dir)
     app_dir = "Wand" if extract.detect_flavor(exe.parent) == "wand" else "WeMod"
     if args.no_shared_login:
-        print("[3/4] shared login: disabled")
+        say("[3/4] shared login: disabled")
     else:
-        print("[3/4] shared login: " + userdata.link_userdata(pfx, dry_run=dry, app_dir=app_dir))
+        say("[3/4] shared login: " + userdata.link_userdata(pfx, dry_run=dry, app_dir=app_dir))
     cmd = launch.build_umu_command(exe, extra) if umu else launch.build_command(appid, exe, extra)
-    print("[4/4] launch: " + " ".join(cmd))
+    say("[4/4] launch: " + " ".join(cmd))
     if umu:
-        print(f"  umu: WINEPREFIX={pfx} PROTONPATH={umu[0]}")
+        say(f"  umu: WINEPREFIX={pfx} PROTONPATH={umu[0]}")
     game_exe = getattr(args, "game_exe", None)
     marker = watch.exe_marker(game_exe) if game_exe else None
     if dry:
-        print("  [dry-run] not launching")
+        say("  [dry-run] not launching")
         return 0
     if defer:
         # Steam mode: the watcher starts WeMod once the game is running.
@@ -137,21 +144,21 @@ def _prepare(
             launch_when_game_runs=True,
             marker=marker,
         )
-        print("  WeMod will start once the game is running")
+        say("  WeMod will start once the game is running")
         return 0
     if umu:
         launch.launch_wemod_umu(pfx, umu[0], exe, extra, umu[1])
     else:
         launch.launch_wemod(appid, exe, extra)
     if getattr(args, "no_autoquit", False):
-        print("  auto-quit: disabled")
+        say("  auto-quit: disabled")
     elif umu and not marker:
-        print("  auto-quit: off (non-Steam game: pass --game-exe NAME.exe to enable)")
+        say("  auto-quit: off (non-Steam game: pass --game-exe NAME.exe to enable)")
     else:
         spawned = watch.spawn_watcher(
             appid, exe, getattr(args, "steam_root", None), marker=marker
         )
-        print(
+        say(
             "  auto-quit: WeMod closes when the game exits"
             if spawned
             else "  auto-quit: watcher already running"
@@ -159,7 +166,7 @@ def _prepare(
     return 0
 
 
-def cmd_setup(args) -> int:
+def cmd_setup(args, say=_say) -> int:
     if args.dir:
         dest = Path(args.dir).expanduser()
     elif args.from_dir:
@@ -175,30 +182,30 @@ def cmd_setup(args) -> int:
             msg = extract.from_installer_auto(inst, args.force, args.dry_run)
         else:
             msg = extract.from_installer(inst, dest, args.force, args.dry_run)
-    print(msg)
+    say(msg)
     return 0
 
 
-def cmd_attach(args, extra) -> int:
+def cmd_attach(args, extra, say=_say) -> int:
     if args.appid:
         pfx = prefix.find_prefix(args.appid, args.steam_root, args.prefix)
-        return _prepare(args.appid, pfx, args, extra, args.dry_run)
+        return _prepare(args.appid, pfx, args, extra, args.dry_run, say=say)
     if not args.prefix:
-        print(
+        say(
             "error: attach needs --appid N (Steam game) or --prefix PATH (non-Steam game)",
-            file=sys.stderr,
+            True,
         )
         return 2
     wine_pfx = prefix.resolve_wine_prefix(args.prefix)
     proton = Path(args.proton).expanduser() if args.proton else prefix.proton_for_prefix(wine_pfx)
     if not proton or not proton.is_dir():
-        print(
+        say(
             "error: could not detect the Proton used by this prefix; pass --proton PATH",
-            file=sys.stderr,
+            True,
         )
         return 2
     key = "umu-" + "".join(c if c.isalnum() else "_" for c in wine_pfx.parent.name + wine_pfx.name)
-    return _prepare(key, wine_pfx, args, extra, args.dry_run, umu=(proton, args.gameid))
+    return _prepare(key, wine_pfx, args, extra, args.dry_run, say=say, umu=(proton, args.gameid))
 
 
 def cmd_steam(args, game: list[str]) -> int:
@@ -230,25 +237,50 @@ def cmd_steam(args, game: list[str]) -> int:
     return 0  # unreachable
 
 
-def cmd_patch(args, undo: bool) -> int:
-    pfx = prefix.find_prefix(args.appid, args.steam_root, args.prefix)
+def cmd_patch(args, undo: bool, say=_say) -> int:
+    if args.appid:
+        pfx = prefix.find_prefix(args.appid, args.steam_root, args.prefix)
+    elif args.prefix:
+        pfx = prefix.resolve_wine_prefix(args.prefix)
+    else:
+        say("error: patch needs --appid N or --prefix PATH", True)
+        return 2
     fn = patch.unpatch_prefix if undo else patch.patch_prefix
-    return 0 if _report(fn(pfx, args.dry_run)) else 1
+    return 0 if _report(fn(pfx, args.dry_run), say) else 1
 
 
-def main(argv: list[str] | None = None) -> int:
+def cmd_gui(say=_say) -> int:
+    """Open the tkinter GUI (tkinter imported lazily, never at module level)."""
+    try:
+        import tkinter  # noqa: F401
+    except ImportError:
+        say(
+            "error: the GUI needs tkinter (Arch: tk, Debian/Ubuntu: python3-tk, "
+            "Fedora: python3-tkinter)",
+            True,
+        )
+        return 1
+    from . import gui
+
+    return gui.run(say)
+
+
+def main(argv: list[str] | None = None, say=None) -> int:
+    say = say or _say
     argv = list(sys.argv[1:] if argv is None else argv)
     own, tail = _split_dashdash(argv)
     parser = build_parser()
     args = parser.parse_args(own)  # exits 0 for -h/--version, 2 on usage error
     try:
         if args.cmd == "setup":
-            return cmd_setup(args)
+            return cmd_setup(args, say)
         if args.cmd == "attach":
-            return cmd_attach(args, list(args.extra) + tail)
+            return cmd_attach(args, list(args.extra) + tail, say)
         if args.cmd == "steam":
             return cmd_steam(args, list(args.command) + tail)
-        return cmd_patch(args, args.cmd == "unpatch")
+        if args.cmd == "gui":
+            return cmd_gui(say)
+        return cmd_patch(args, args.cmd == "unpatch", say)
     except (prefix.PrefixError, extract.ExtractError, launch.LaunchError) as e:
-        print(f"error: {e}", file=sys.stderr)
+        say(f"error: {e}", True)
         return 1

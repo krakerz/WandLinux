@@ -3,6 +3,7 @@ import io
 import os
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -281,6 +282,42 @@ class CliTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("wandlinux", proc.stdout)
+
+    def test_attach_say_collector(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            pfx = self._umu_prefix(root)
+            proton = root / "proton"
+            proton.mkdir()
+            collector = []
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(cli, "_wemod_exe", return_value=Path("/x/WeMod.exe")):
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    rc = cli.main(
+                        ["attach", "--dry-run", "--no-shared-login", "--prefix", str(pfx),
+                         "--proton", str(proton)],
+                        say=lambda m, error=False: collector.append((m, error)),
+                    )
+            self.assertEqual(rc, 0)
+            self.assertTrue(any("[1/4]" in m for m, _ in collector))
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(err.getvalue(), "")
+
+    def test_patch_prefix_without_appid(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            pfx = self._umu_prefix(root)
+            rc, out, err = run_cli(["patch", "--dry-run", "--prefix", str(pfx)])
+            self.assertEqual(rc, 0, err)
+            rc, out, err = run_cli(["patch"])
+            self.assertEqual(rc, 2)
+            self.assertIn("--prefix", err)
+
+    def test_gui_needs_tkinter(self):
+        with mock.patch.dict(sys.modules, {"tkinter": None}):
+            rc, out, err = run_cli(["gui"])
+        self.assertEqual(rc, 1)
+        self.assertIn("tkinter", err)
 
 
 if __name__ == "__main__":

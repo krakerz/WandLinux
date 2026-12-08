@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-11-05
+
+### Added
+
+- **`wandlinux gui`** — a small tkinter window listing running/known games and
+  prefixes, launching WeMod into the selected one, running setup/patch/unpatch,
+  and offering install helpers (bin symlink, pipx command, .desktop entry).
+  Needs the distro tk package (Arch: `tk`, Debian/Ubuntu: `python3-tk`,
+  Fedora: `python3-tkinter`).
+- Running game/prefix detection: scans `/proc` for `STEAM_COMPAT_DATA_PATH` /
+  `WINEPREFIX`, groups by prefix, and names Steam games from appmanifest /
+  shortcuts.vdf.
+- Install helpers: `link_bin` (~/.local/bin symlink), `pipx_command`, and
+  `write_desktop_entry` (`wandlinux.desktop`).
+- `install.sh` (`--prefix`, `--no-desktop`, `--uninstall`) and `INSTALL.txt`
+  for installing from a release tarball or checkout without `pip`.
+- `patch`/`unpatch --prefix PATH` now works without `--appid` (umu prefixes).
+
 ## [0.5.0] - 2026-11-05
 
 ### Added

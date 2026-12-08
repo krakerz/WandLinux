@@ -1,0 +1,76 @@
+name: CI build
+# Called by pr-check.yml (every PR push) and build.yml (fallback build on main):
+# one definition, so a PR tests and packages exactly what a release ships.
+on:
+  workflow_call:
+    inputs:
+      upload:
+        description: Upload the release tarball as build-linux-<tree>
+        type: boolean
+        default: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest # pinned 2026-12
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Bytecode compile check
+        run: python -m compileall -q wandlinux
+      - name: Run unit tests
+        run: python -m unittest discover -s wandlinux/tests -v
+      - name: CLI smoke check
+        run: |
+          python -m wandlinux --version
+          python -m wandlinux --help >/dev/null
+
+  package:
+    needs: test
+    if: inputs.upload
+    runs-on: ubuntu-latest # pinned 2026-12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Assemble release bundle
+        id: bundle
+        run: |
+          version=$(grep -m1 '^__version__' wandlinux/__init__.py | sed -E 's/__version__ = "(.*)"/\1/')
+          test -n "$version" || { echo "could not resolve __version__"; exit 1; }
+          bundle="wandlinux-v$version"
+          mkdir -p "$bundle/wandlinux" "$bundle/bin"
+          cp wandlinux/*.py "$bundle/wandlinux/"
+          cp bin/wandlinux "$bundle/bin/wandlinux"
+          chmod 755 "$bundle/bin/wandlinux"
+          cp install.sh "$bundle/install.sh"
+          chmod 755 "$bundle/install.sh"
+          cp INSTALL.txt README.md CHANGELOG.md LICENSE pyproject.toml "$bundle/"
+          tar -czf "$bundle.tar.gz" "$bundle"
+          {
+            echo "file=$bundle.tar.gz"
+            echo "bundle=$bundle"
+            echo "tree=$(git rev-parse 'HEAD^{tree}')"
+          } >> "$GITHUB_OUTPUT"
+      - name: Smoke-test unpacked release bundle
+        run: |
+          stage="$RUNNER_TEMP/bundle-test"
+          mkdir -p "$stage"
+          tar -xzf "${{ steps.bundle.outputs.file }}" -C "$stage"
+          "$stage/${{ steps.bundle.outputs.bundle }}/install.sh" --prefix "$stage/pfx"
+          "$stage/pfx/bin/wandlinux" --version
+          test -f "$stage/pfx/share/applications/wandlinux.desktop"
+          "$stage/${{ steps.bundle.outputs.bundle }}/install.sh" --prefix "$stage/pfx" --uninstall
+          test ! -e "$stage/pfx/bin/wandlinux"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-linux-${{ steps.bundle.outputs.tree }}
+          path: ${{ steps.bundle.outputs.file }}
+          retention-days: 7
+          if-no-files-found: error
