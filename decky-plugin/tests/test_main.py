@@ -114,3 +114,12 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
                 root, "/home/deck/.local/share/wandlinux/wemod-11.6.0/WeMod.exe"
             )
             self.assertEqual(found, 0x12345678)
+
+    def test_as_user_cmd_preserves_display_under_root(self):
+        env = {"HOME": "/home/deck", "DISPLAY": ":1", "WAYLAND_DISPLAY": "gamescope-0"}
+        with mock.patch("os.geteuid", return_value=0), mock.patch("os.getuid", return_value=0):
+            cmd = decky_main._as_user_cmd("deck", 1000, ["wandlinux", "attach"], env)
+        self.assertEqual(cmd[:5], ["runuser", "-u", "deck", "--", "env"])
+        self.assertIn("DISPLAY=:1", cmd)
+        self.assertIn("WAYLAND_DISPLAY=gamescope-0", cmd)
+        self.assertEqual(cmd[-2:], ["wandlinux", "attach"])

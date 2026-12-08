@@ -107,6 +107,26 @@ def _running_game_display(appid: str = "", prefix_path: str = "") -> str | None:
     return None
 
 
+_PASS_ENV = (
+    "HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+)
+
+
+def _as_user_cmd(user: str, uid: int, cmd: list[str], env: dict[str, str]) -> list[str]:
+    """Wrap cmd with runuser when running as root, preserving session env vars."""
+    if os.geteuid() == 0 and user and os.getuid() != uid:
+        assignments = [f"{k}={env[k]}" for k in _PASS_ENV if env.get(k)]
+        if assignments:
+            return ["runuser", "-u", user, "--", "env", *assignments, *cmd]
+        return ["runuser", "-u", user, "--", *cmd]
+    return cmd
+
+
 def _user_env(user_home: Path, uid: int) -> dict[str, str]:
     """Environment dict pointing HOME/XDG/display vars at the real user session."""
     env = os.environ.copy()
@@ -421,24 +441,30 @@ class Plugin:
         game_disp = _running_game_display(str(appid), str(prefix_path))
         if game_disp:
             env["DISPLAY"] = game_disp
-        if os.geteuid() == 0 and user and os.getuid() != uid:
-            run_cmd = ["runuser", "-u", user, "--", *cmd]
-        else:
-            run_cmd = cmd
+        run_cmd = _as_user_cmd(user, uid, cmd, env)
 
+        log_dir = user_home / ".local/state/wandlinux"
+        log_path: Path | None = None
         try:
-            proc = subprocess.run(
-                run_cmd,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_path = log_dir / "decky-attach.log"
+            with log_path.open("w+", encoding="utf-8", errors="replace") as log_f:
+                proc = subprocess.run(
+                    run_cmd,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=log_f,
+                    stderr=subprocess.STDOUT,
+                    timeout=30,
+                )
+                log_f.seek(0)
+                output = log_f.read().strip()
             return {
                 "ok": proc.returncode == 0,
                 "returncode": proc.returncode,
-                "stdout": proc.stdout.strip(),
-                "stderr": proc.stderr.strip(),
+                "stdout": output,
+                "stderr": "" if proc.returncode == 0 else output,
+                "log": str(log_path),
             }
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
@@ -554,11 +580,7 @@ class Plugin:
 
         last_err = "no clipboard utility available"
         for cmd in candidates:
-            run_cmd = (
-                ["runuser", "-u", user, "--", *cmd]
-                if os.geteuid() == 0 and user and os.getuid() != uid
-                else cmd
-            )
+            run_cmd = _as_user_cmd(user, uid, cmd, env)
             try:
                 proc = subprocess.run(
                     run_cmd,
