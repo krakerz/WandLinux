@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from . import prefix
+from . import extract, prefix
 
 _HELPERS = frozenset(
     {
@@ -56,6 +56,8 @@ def running_targets(
     """Targets seen running right now, scanned from /proc."""
     out: list[Target] = []
     by_prefix: dict[Path, dict] = {}
+    standalone = extract.data_home() / "prefix"
+    ignored_prefixes = {standalone, standalone / "pfx"}
     for entry in os.listdir(proc_root):
         if not entry.isdigit():
             continue
@@ -68,7 +70,23 @@ def running_targets(
         if not compat:
             continue
         pfx = _resolve(compat)
-        if pfx is None:
+        if pfx is None or pfx in ignored_prefixes:
+            continue
+        try:
+            cmdline = (proc_root / entry / "cmdline").read_bytes()
+        except OSError:
+            cmdline = b""
+        argv = tuple(
+            part.decode("utf-8", "replace") for part in cmdline.rstrip(b"\0").split(b"\0")
+        )
+        bases = [Path(a.replace("\\", "/")).name for a in argv]
+        base = bases[0] if bases else ""
+        # Ignore idle protontricks / pressure-vessel launcher daemons that outlive the game.
+        if (
+            any("protontricks" in a for a in argv)
+            or base in ("srt-bwrap", "pv-adverb")
+            or "srt-launcher-service" in base
+        ):
             continue
         group = by_prefix.setdefault(
             pfx,
@@ -79,15 +97,6 @@ def running_targets(
                 "appid": None,
             },
         )
-        try:
-            cmdline = (proc_root / entry / "cmdline").read_bytes()
-        except OSError:
-            cmdline = b""
-        argv = tuple(
-            part.decode("utf-8", "replace") for part in cmdline.rstrip(b"\0").split(b"\0")
-        )
-        bases = [Path(a.replace("\\", "/")).name for a in argv]
-        base = bases[0] if bases else ""
         low = base.lower()
         if low.endswith(".exe") and low not in _HELPERS:
             if base not in group["exes"]:
@@ -102,7 +111,17 @@ def running_targets(
                 group["appid"] = m.group(1)
         else:
             group["kind"] = "umu"
+            env_appid = env.get("SteamAppId") or env.get("STEAM_COMPAT_APP_ID")
+            if (
+                env_appid
+                and env_appid.isdigit()
+                and int(env_appid) > 0
+                and not group["appid"]
+            ):
+                group["appid"] = env_appid
     for pfx, g in by_prefix.items():
+        if not g["exes"]:
+            continue
         kind = g["kind"] or ("steam" if "compatdata" in str(pfx) else "umu")
         appid = g["appid"]
         name = ""
@@ -124,7 +143,7 @@ def running_targets(
                 exes=tuple(g["exes"]),
             )
         )
-    out.sort(key=lambda t: (t.kind != "steam", t.name))
+    out.sort(key=lambda t: (not bool(t.exes), t.kind != "steam", t.name))
     return out
 
 
@@ -296,7 +315,7 @@ def known_targets(steam_root=None, extra_dirs: Iterable[Path] | None = None) -> 
             out.append(
                 Target(kind="umu", prefix=pfx, name=pfx.parent.name)
             )
-    out.sort(key=lambda t: (t.kind != "steam", t.name))
+    out.sort(key=lambda t: (not bool(t.exes), t.kind != "steam", t.name))
     return out
 
 

@@ -72,6 +72,36 @@ def _find_wandlinux_bin(user_home: Path) -> str | None:
     return None
 
 
+_IGNORED_DISPLAY_PROCS = frozenset({
+    "protontricks",
+    "srt-bwrap",
+    "pv-adverb",
+    "srt-launcher-service",
+})
+
+_HELPER_EXES = frozenset({
+    "explorer.exe",
+    "services.exe",
+    "winedevice.exe",
+    "plugplay.exe",
+    "svchost.exe",
+    "rpcss.exe",
+    "tabtip.exe",
+    "conhost.exe",
+    "start.exe",
+    "wineboot.exe",
+    "rundll32.exe",
+    "steam.exe",
+    "steamwebhelper.exe",
+    "winemenubuilder.exe",
+    "cmd.exe",
+    "wemod.exe",
+    "wand.exe",
+    "squirrel.exe",
+    "update.exe",
+})
+
+
 def _running_game_display(appid: str = "", prefix_path: str = "") -> str | None:
     """Find DISPLAY (e.g. :1 in gamescope) from the running game's /proc/*/environ."""
     norm_pfx = prefix_path.rstrip("/") if prefix_path else ""
@@ -79,13 +109,23 @@ def _running_game_display(appid: str = "", prefix_path: str = "") -> str | None:
         entries = os.listdir("/proc")
     except OSError:
         return None
+    fallback_disp: str | None = None
     for pid in entries:
         if not pid.isdigit():
             continue
         try:
             raw = Path(f"/proc/{pid}/environ").read_bytes()
+            cmd_raw = Path(f"/proc/{pid}/cmdline").read_bytes()
         except OSError:
             continue
+        argv = [a.decode("utf-8", "ignore") for a in cmd_raw.split(b"\x00") if a]
+        if not argv:
+            continue
+        proc_names = [a.replace("\\", "/").rsplit("/", 1)[-1].lower() for a in argv[:2]]
+        if any(name in _IGNORED_DISPLAY_PROCS for name in proc_names):
+            continue
+        exe_name = proc_names[0]
+
         env_map: dict[str, str] = {}
         for item in raw.split(b"\x00"):
             if b"=" in item:
@@ -94,17 +134,26 @@ def _running_game_display(appid: str = "", prefix_path: str = "") -> str | None:
         disp = env_map.get("DISPLAY")
         if not disp:
             continue
+
+        matched = False
         if appid and (
             env_map.get("SteamAppId") == appid
             or env_map.get("STEAM_COMPAT_APP_ID") == appid
         ):
-            return disp
-        if norm_pfx:
+            matched = True
+        elif norm_pfx:
             compat = env_map.get("STEAM_COMPAT_DATA_PATH", "").rstrip("/")
             wine_pfx = env_map.get("WINEPREFIX", "").rstrip("/")
             if norm_pfx in (compat, f"{compat}/pfx", wine_pfx):
-                return disp
-    return None
+                matched = True
+        if not matched:
+            continue
+
+        if exe_name.endswith(".exe") and exe_name not in _HELPER_EXES:
+            return disp
+        if fallback_disp is None:
+            fallback_disp = disp
+    return fallback_disp
 
 
 _PASS_ENV = (
@@ -216,9 +265,15 @@ def _inspect_mscorlib(pfx: Path) -> dict[str, Any]:
     return {"status": "missing", "version": "", "has_backup": False, "path": ""}
 
 
+def _is_custom_prefix_path(prefix_path: str) -> bool:
+    return bool(prefix_path) and "/compatdata/" not in prefix_path.replace("\\", "/")
+
+
 def _resolve_prefix(appid: str = "", prefix_path: str = "", steam_root: Path | None = None) -> Path:
     from wandlinux import prefix
 
+    if _is_custom_prefix_path(prefix_path):
+        return prefix.resolve_wine_prefix(prefix_path)
     if appid:
         return prefix.find_prefix(appid, steam_root, prefix_path or None)
     if prefix_path:
@@ -423,7 +478,9 @@ class Plugin:
         else:
             return {"ok": False, "error": "wandlinux CLI not found"}
 
-        if appid:
+        if _is_custom_prefix_path(prefix_path):
+            cmd += ["--prefix", str(prefix_path)]
+        elif appid:
             cmd += ["--appid", str(appid)]
         elif prefix_path:
             cmd += ["--prefix", str(prefix_path)]

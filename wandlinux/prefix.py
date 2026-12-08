@@ -115,6 +115,351 @@ def resolve_wine_prefix(path: str | os.PathLike) -> Path:
     raise PrefixError(f"not a Wine prefix (no drive_c): {p}")
 
 
+_WINE_HELPERS = frozenset(
+    {
+        "explorer.exe",
+        "services.exe",
+        "winedevice.exe",
+        "plugplay.exe",
+        "svchost.exe",
+        "rpcss.exe",
+        "tabtip.exe",
+        "conhost.exe",
+        "start.exe",
+        "wineboot.exe",
+        "rundll32.exe",
+        "steam.exe",
+        "steamwebhelper.exe",
+        "winemenubuilder.exe",
+        "cmd.exe",
+        "wemod.exe",
+        "wand.exe",
+        "squirrel.exe",
+        "update.exe",
+    }
+)
+
+_OFFICIAL_PROTON_NAMES = {
+    "proton_experimental": "Proton - Experimental",
+    "proton_hotfix": "Proton Hotfix",
+}
+
+_DISPLAY_NAME_RE = re.compile(r'"display_name"\s+"((?:[^"\\]|\\.)*)"')
+_INSTALLDIR_RE = re.compile(r'"installdir"\s+"((?:[^"\\]|\\.)*)"')
+_ACF_NAME_RE = re.compile(r'"name"\s+"((?:[^"\\]|\\.)*)"')
+
+
+def _unescape_vdf(val: str) -> str:
+    return val.replace("\\\\", "\\").replace('\\"', '"')
+
+
+def _parse_environ(raw: bytes) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for item in raw.split(b"\0"):
+        if not item or b"=" not in item:
+            continue
+        k, v = item.split(b"=", 1)
+        out[k.decode("utf-8", "replace")] = v.decode("utf-8", "replace")
+    return out
+
+
+def _extract_proton_from_proc(env: dict[str, str], argv: tuple[str, ...]) -> Path | None:
+    for raw in env.get("STEAM_COMPAT_TOOL_PATHS", "").split(":"):
+        if not raw:
+            continue
+        p = Path(raw)
+        if p.is_dir() and (
+            (p / "proton").is_file() or (p / "files").is_dir() or (p / "dist").is_dir()
+        ):
+            return p
+    if pp := env.get("PROTONPATH"):
+        p = Path(pp)
+        if p.is_dir():
+            return p
+    for a in argv:
+        p = Path(a.replace("\\", "/"))
+        if p.name == "proton" and p.parent.is_dir():
+            return p.parent
+    return None
+
+
+def proton_for_running_game(
+    appid: str | int | None = None,
+    wine_prefix: Path | None = None,
+    proc_root: Path = Path("/proc"),
+) -> Path | None:
+    """Detect the Proton directory used by a currently running game in /proc."""
+    if appid is None and wine_prefix is None:
+        return None
+    appid_str = str(appid) if appid is not None else None
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        return None
+
+    fallback: Path | None = None
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            environ = (proc_root / entry / "environ").read_bytes()
+        except OSError:
+            continue
+        env = _parse_environ(environ)
+        try:
+            cmdline = (proc_root / entry / "cmdline").read_bytes()
+        except OSError:
+            cmdline = b""
+        argv = tuple(
+            part.decode("utf-8", "replace") for part in cmdline.rstrip(b"\0").split(b"\0")
+        )
+        base = Path(argv[0].replace("\\", "/")).name if argv and argv[0] else ""
+        if (
+            any("protontricks" in a for a in argv)
+            or base in ("srt-bwrap", "pv-adverb")
+            or "srt-launcher-service" in base
+        ):
+            continue
+
+        matched = False
+        if appid_str and (
+            env.get("SteamAppId") == appid_str
+            or env.get("STEAM_COMPAT_APP_ID") == appid_str
+        ):
+            matched = True
+        if not matched and wine_prefix is not None:
+            cands: set[Path] = set()
+            if compat := env.get("STEAM_COMPAT_DATA_PATH"):
+                cp = Path(compat)
+                cands.add(cp)
+                cands.add(cp / "pfx")
+            if wp := env.get("WINEPREFIX"):
+                cands.add(Path(wp))
+            if wine_prefix in cands:
+                matched = True
+        if not matched:
+            continue
+
+        proton_dir = _extract_proton_from_proc(env, argv)
+        if proton_dir is None:
+            continue
+        low = base.lower()
+        if low.endswith(".exe") and low not in _WINE_HELPERS:
+            return proton_dir
+        if fallback is None:
+            fallback = proton_dir
+    return fallback
+
+
+def _parse_vdf_section(text: str, section_name: str) -> dict:
+    """Parse the first ``"<section_name>" { ... }`` block from Valve VDF text."""
+    tokens: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c in " \t\r\n":
+            i += 1
+        elif c == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+        elif c in "{}":
+            tokens.append(c)
+            i += 1
+        elif c == '"':
+            i += 1
+            buf: list[str] = []
+            while i < n:
+                ch = text[i]
+                if ch == "\\" and i + 1 < n:
+                    nxt = text[i + 1]
+                    if nxt in ('"', "\\"):
+                        buf.append(nxt)
+                        i += 2
+                        continue
+                if ch == '"':
+                    i += 1
+                    break
+                buf.append(ch)
+                i += 1
+            tokens.append('"' + "".join(buf))
+        else:
+            j = i + 1
+            while j < n and text[j] not in ' \t\r\n{}"':
+                j += 1
+            tokens.append(text[i:j])
+            i = j
+
+    def parse_block(idx: int) -> tuple[dict, int]:
+        out: dict = {}
+        while idx < len(tokens):
+            tok = tokens[idx]
+            if tok == "}":
+                return out, idx + 1
+            if tok == "{":
+                _, idx = parse_block(idx + 1)
+                continue
+            key = tok[1:] if tok.startswith('"') else tok
+            idx += 1
+            if idx >= len(tokens):
+                break
+            nxt = tokens[idx]
+            if nxt == "{":
+                sub, idx = parse_block(idx + 1)
+                out[key] = sub
+            elif nxt == "}":
+                return out, idx + 1
+            else:
+                val = nxt[1:] if nxt.startswith('"') else nxt
+                out[key] = val
+                idx += 1
+        return out, idx
+
+    target = '"' + section_name
+    for idx, tok in enumerate(tokens):
+        if tok == target and idx + 1 < len(tokens) and tokens[idx + 1] == "{":
+            block, _ = parse_block(idx + 2)
+            return block
+    return {}
+
+
+def _find_custom_compat_tool(root: Path, tool_name: str) -> Path | None:
+    tool_low = tool_name.lower()
+    bases = [root / "compatibilitytools.d", Path("/usr/share/steam/compatibilitytools.d")]
+    ci_match: Path | None = None
+    for base in bases:
+        if not base.is_dir():
+            continue
+        direct = base / tool_name
+        if direct.is_dir():
+            return direct
+        try:
+            subdirs = sorted(d for d in base.iterdir() if d.is_dir())
+        except OSError:
+            continue
+        for d in subdirs:
+            if d.name.lower() == tool_low and ci_match is None:
+                ci_match = d
+            vdf = d / "compatibilitytool.vdf"
+            if vdf.is_file():
+                try:
+                    compat_tools = _parse_vdf_section(
+                        vdf.read_text(errors="replace"), "compat_tools"
+                    )
+                except OSError:
+                    continue
+                if tool_name in compat_tools:
+                    return d
+                if ci_match is None and any(k.lower() == tool_low for k in compat_tools):
+                    ci_match = d
+    return ci_match
+
+
+def _find_official_proton(root: Path, tool_name: str) -> Path | None:
+    tool_low = tool_name.lower()
+    mapped = _OFFICIAL_PROTON_NAMES.get(tool_low)
+    ver_match = re.fullmatch(r"proton_(\d+)", tool_low)
+    ver_prefix = f"Proton {ver_match.group(1)}.0" if ver_match else None
+
+    for lib in library_paths(root):
+        common = lib / "steamapps/common"
+        if not common.is_dir():
+            continue
+        if mapped:
+            cand = common / mapped
+            if cand.is_dir():
+                return cand
+        try:
+            dirs = sorted(d for d in common.iterdir() if d.is_dir())
+        except OSError:
+            continue
+        if ver_prefix:
+            exact = common / ver_prefix
+            if exact.is_dir():
+                return exact
+            for d in dirs:
+                if d.name.startswith(ver_prefix):
+                    return d
+        for d in dirs:
+            if d.name.lower() == tool_low:
+                return d
+    return None
+
+
+def proton_from_steam_config(
+    appid: str | int,
+    steam_root: str | os.PathLike | None = None,
+) -> Path | None:
+    """Resolve Proton directory for ``appid`` from Steam's ``config/config.vdf``."""
+    try:
+        root = find_steam_root(steam_root)
+    except PrefixError:
+        return None
+    vdf = root / "config/config.vdf"
+    try:
+        text = vdf.read_text(errors="replace")
+    except OSError:
+        return None
+    mapping = _parse_vdf_section(text, "CompatToolMapping")
+    entry = mapping.get(str(appid))
+    tool_name = entry.get("name", "") if isinstance(entry, dict) else ""
+    if not tool_name:
+        default_entry = mapping.get("0")
+        tool_name = default_entry.get("name", "") if isinstance(default_entry, dict) else ""
+    if not tool_name:
+        return None
+    return _find_custom_compat_tool(root, tool_name) or _find_official_proton(
+        root, tool_name
+    )
+
+
+def resolve_proton(
+    appid: str | int | None = None,
+    wine_prefix: Path | None = None,
+    steam_root: str | os.PathLike | None = None,
+    proc_root: Path = Path("/proc"),
+) -> Path | None:
+    """Resolve Proton dir: running game -> Steam config.vdf -> prefix config_info."""
+    p = proton_for_running_game(appid=appid, wine_prefix=wine_prefix, proc_root=proc_root)
+    if p is not None:
+        return p
+    if appid is not None and str(appid).isdigit():
+        p = proton_from_steam_config(appid, steam_root=steam_root)
+        if p is not None:
+            return p
+    if wine_prefix is not None:
+        return proton_for_prefix(wine_prefix)
+    return None
+
+
+def proton_display_name(
+    proton_dir: Path,
+    steam_root: str | os.PathLike | None = None,
+) -> str:
+    """Return the human/protontricks display name for a Proton directory."""
+    vdf = proton_dir / "compatibilitytool.vdf"
+    if vdf.is_file():
+        try:
+            m = _DISPLAY_NAME_RE.search(vdf.read_text(errors="replace"))
+        except OSError:
+            m = None
+        if m:
+            return _unescape_vdf(m.group(1))
+    if proton_dir.parent.name == "common":
+        steamapps = proton_dir.parent.parent
+        for acf in sorted(steamapps.glob("appmanifest_*.acf")):
+            try:
+                text = acf.read_text(errors="replace")
+            except OSError:
+                continue
+            im = _INSTALLDIR_RE.search(text)
+            if im and _unescape_vdf(im.group(1)) == proton_dir.name:
+                nm = _ACF_NAME_RE.search(text)
+                if nm:
+                    return _unescape_vdf(nm.group(1))
+    return proton_dir.name
+
+
 def proton_for_prefix(wine_prefix: Path) -> Path | None:
     """Proton directory that created the prefix, read from its ``config_info`` file.
 

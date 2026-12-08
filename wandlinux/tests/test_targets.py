@@ -109,6 +109,71 @@ class RunningTargetsTests(unittest.TestCase):
         names = [t.name for t in out]
         self.assertEqual(names, ["appid 1", "Games"])
 
+    def test_ignores_protontricks_srt_daemons(self):
+        with FakeProc() as fp:
+            steam_pfx = fp.root / "steamapps/compatdata/1868140/pfx"
+            (steam_pfx / "drive_c").mkdir(parents=True)
+            compat = str(fp.root / "steamapps/compatdata/1868140")
+            fp.add_pid(
+                10,
+                {"STEAM_COMPAT_DATA_PATH": compat},
+                ["/path/to/x86_64-linux-gnu-srt-launcher-service", "--bus-name=com.github.Matoking.protontricks.App1868140_abc"],
+            )
+            fp.add_pid(
+                11,
+                {"STEAM_COMPAT_DATA_PATH": compat},
+                ["/path/to/pv-adverb", "--", "/path/to/srt-launcher-service"],
+            )
+            fp.add_pid(
+                12,
+                {"STEAM_COMPAT_DATA_PATH": compat},
+                ["/path/to/srt-bwrap", "--args", "27"],
+            )
+            out = targets.running_targets(proc_root=fp.root)
+        self.assertEqual(out, [])
+
+    def test_ignores_standalone_wandlinux_prefix(self):
+        with FakeProc() as fp, tempfile.TemporaryDirectory() as data_home:
+            standalone = Path(data_home) / "wandlinux/prefix"
+            (standalone / "drive_c").mkdir(parents=True)
+            fp.add_pid(
+                10,
+                {"WINEPREFIX": str(standalone)},
+                ["SomeTool.exe"],
+            )
+            with mock.patch.dict(os.environ, {"XDG_DATA_HOME": data_home}):
+                out = targets.running_targets(proc_root=fp.root)
+        self.assertEqual(out, [])
+
+    def test_ignores_prefix_with_only_helpers_or_wemod(self):
+        with FakeProc() as fp:
+            steam_pfx = fp.root / "steamapps/compatdata/1868140/pfx"
+            (steam_pfx / "drive_c").mkdir(parents=True)
+            compat = str(fp.root / "steamapps/compatdata/1868140")
+            fp.add_pid(10, {"STEAM_COMPAT_DATA_PATH": compat}, ["explorer.exe"])
+            fp.add_pid(11, {"STEAM_COMPAT_DATA_PATH": compat}, ["WeMod.exe"])
+            fp.add_pid(12, {"STEAM_COMPAT_DATA_PATH": compat}, ["wineserver"])
+            out = targets.running_targets(proc_root=fp.root)
+        self.assertEqual(out, [])
+
+    def test_umu_custom_prefix_captures_steam_appid(self):
+        with FakeProc() as fp:
+            pfx = fp.root / "Games/custom/pfx"
+            (pfx / "drive_c").mkdir(parents=True)
+            fp.add_pid(
+                20,
+                {
+                    "STEAM_COMPAT_DATA_PATH": str(pfx.parent),
+                    "SteamAppId": "3123456789",
+                },
+                ["CustomGame.exe"],
+            )
+            out = targets.running_targets(proc_root=fp.root)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0].kind, "umu")
+        self.assertEqual(out[0].appid, "3123456789")
+        self.assertEqual(out[0].exes, ("CustomGame.exe",))
+
 
 class AppNameTests(unittest.TestCase):
     def test_appmanifest_name(self):
