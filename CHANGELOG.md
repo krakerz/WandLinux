@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.2] - 2026-12-08
+
+### Fixed
+
+- `launch_wemod` (`wandlinux/launch.py`) now sets `SteamAppId` / `SteamGameId`
+  so gamescope groups WeMod's window with the game in the STEAM menu, and
+  raises `DEFAULT_GRACE_SECONDS` to `2.0s` so early `protontricks-launch`
+  failures are surfaced instead of reporting success.
+
 ## [0.10.1] - 2026-12-08
 
 ### Fixed

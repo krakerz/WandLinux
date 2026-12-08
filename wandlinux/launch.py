@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import extract, prefix
 
-DEFAULT_GRACE_SECONDS = 0.75
+DEFAULT_GRACE_SECONDS = 2.0
 
 # Chromium's sandbox attributes are unsupported by Wine/Proton's
 # CreateProcessInternalW, so the GPU process dies with
@@ -170,6 +170,9 @@ def launch_wemod(
                 proton = None
         if proton is not None:
             env["PROTON_VERSION"] = proton.name
+    if str(appid).isdigit():
+        env.setdefault("SteamAppId", str(appid))
+        env.setdefault("SteamGameId", str(appid))
     return _spawn(
         build_command(appid, wemod_exe, extra_args or []),
         env,

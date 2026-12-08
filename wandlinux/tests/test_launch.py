@@ -201,3 +201,5 @@ class UmuLaunchTests(unittest.TestCase):
                 )
             env = spawn_mock.call_args.args[1]
             self.assertEqual(env["PROTON_VERSION"], "Proton 11.0")
+            self.assertEqual(env["SteamAppId"], "1868140")
+            self.assertEqual(env["SteamGameId"], "1868140")
