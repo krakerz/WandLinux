@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.3] - 2026-12-08
+
+### Fixed
+
+- `decky-plugin/main.py`:
+  - `attach_game` now writes output to `~/.local/state/wandlinux/decky-attach.log`
+    instead of `capture_output=True` pipes, preventing a 30s hang while
+    `WeMod.exe` holds inherited stdout/stderr open.
+  - `_as_user_cmd` explicitly forwards `HOME`, `XDG_*`, `DBUS_SESSION_BUS_ADDRESS`,
+    `DISPLAY`, and `WAYLAND_DISPLAY` through `runuser -u <user> -- env ...` so
+    `runuser` doesn't strip them when `plugin_loader` runs as `root`.
+- `decky-plugin/src/index.tsx`: prefix-matched Proton display names (e.g.
+  `Proton 9.0` -> `Proton 9.0-4`) and renamed legacy `WandLinux (WeMod)`
+  shortcuts to `WeMod` on update.
+
 ## [0.10.2] - 2026-12-08
 
 ### Fixed

@@ -96,6 +96,7 @@ declare const SteamClient: {
     SetAppLaunchOptions?: (appid: number, options: string) => void;
     SetShortcutExe?: (appid: number, path: string) => void;
     SetShortcutLaunchOptions?: (appid: number, options: string) => void;
+    SetShortcutName?: (appid: number, name: string) => void;
     SetShortcutStartDir?: (appid: number, directory: string) => void;
     SpecifyCompatTool?: (appId: number, strToolName: string) => void;
     RegisterForAppDetails?: (
@@ -309,6 +310,7 @@ function Content() {
       if (!shortcutId) {
         shortcutId = await SteamClient.Apps.AddShortcut(WEMOD_SHORTCUT_NAME, exe, startDir, launchOpts);
       } else {
+        SteamClient.Apps.SetShortcutName?.(shortcutId, WEMOD_SHORTCUT_NAME);
         SteamClient.Apps.SetShortcutExe?.(shortcutId, exe);
         SteamClient.Apps.SetShortcutStartDir?.(shortcutId, startDir);
         SteamClient.Apps.SetShortcutLaunchOptions?.(shortcutId, launchOpts);
@@ -326,9 +328,10 @@ function Content() {
         const matchedGameTool =
           (gameTool && tools.find((t) => t.strToolName === gameTool)?.strToolName) ||
           (prep.proton_name &&
-            tools.find(
+            (tools.find(
               (t) => t.strDisplayName === prep.proton_name || t.strToolName === prep.proton_name
-            )?.strToolName);
+            ) ||
+              tools.find((t) => t.strDisplayName?.startsWith(prep.proton_name!)))?.strToolName);
 
         if (matchedGameTool) {
           SteamClient.Apps.SpecifyCompatTool(shortcutId, matchedGameTool);
