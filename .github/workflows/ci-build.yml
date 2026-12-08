@@ -29,6 +29,7 @@ jobs:
             sudo apt-get update && sudo apt-get install -y xvfb
           fi
           xvfb-run -a python -m unittest discover -s wandlinux/tests -v
+          python -m unittest discover -s decky-plugin/tests -v
       - name: CLI smoke check
         run: |
           python -m wandlinux --version
@@ -76,5 +77,41 @@ jobs:
         with:
           name: build-linux-${{ steps.bundle.outputs.tree }}
           path: ${{ steps.bundle.outputs.file }}
+          retention-days: 7
+          if-no-files-found: error
+
+  decky:
+    needs: test
+    if: inputs.upload
+    runs-on: ubuntu-latest # pinned 2026-12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Build Decky plugin
+        working-directory: decky-plugin
+        run: |
+          npm install
+          npm run typecheck
+          npm run build
+      - name: Package Decky plugin zip
+        id: decky_bundle
+        run: |
+          version=$(grep -m1 '^__version__' wandlinux/__init__.py | sed -E 's/__version__ = "(.*)"/\1/')
+          test -n "$version" || { echo "could not resolve __version__"; exit 1; }
+          zip_name="wandlinux-decky-v$version.zip"
+          stage="$RUNNER_TEMP/decky-pkg/WandLinux"
+          mkdir -p "$stage"
+          cp -r decky-plugin/dist decky-plugin/plugin.json decky-plugin/package.json decky-plugin/main.py decky-plugin/README.md "$stage/"
+          (cd "$RUNNER_TEMP/decky-pkg" && zip -qr "$GITHUB_WORKSPACE/$zip_name" WandLinux)
+          {
+            echo "file=$zip_name"
+            echo "tree=$(git rev-parse 'HEAD^{tree}')"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-decky-${{ steps.decky_bundle.outputs.tree }}
+          path: ${{ steps.decky_bundle.outputs.file }}
           retention-days: 7
           if-no-files-found: error

@@ -1,0 +1,10 @@
+{
+  "name": "WandLinux",
+  "author": "krakerz",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["trainer", "wemod", "proton", "utility"],
+    "description": "Attach WeMod to running Proton games, manage mscorlib.dll patches, and inject Steam launch options."
+  }
+}

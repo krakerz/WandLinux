@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-08
+
+### Added
+
+- `install.sh` (`--prefix`, `--no-desktop`, `--uninstall`) and `INSTALL.txt`
+  for installing from a release tarball or checkout without `pip`.
+- Decky Loader plugin (`decky-plugin/`): Quick Access Menu UI for detecting
+  running games, attaching WeMod, injecting/removing Steam launch options,
+  patching/restoring `mscorlib.dll`, and running health checks.
+
+### Changed
+
+- Revamped `wandlinux gui` with a dark slate theme, segmented tab bar,
+  build-readiness badge, and fixed source folder/installer browsing.
+
 ## [0.6.0] - 2026-11-05
 
 ### Added
@@ -18,8 +33,6 @@ All notable changes to this project are documented here. The format follows
   shortcuts.vdf.
 - Install helpers: `link_bin` (~/.local/bin symlink), `pipx_command`, and
   `write_desktop_entry` (`wandlinux.desktop`).
-- `install.sh` (`--prefix`, `--no-desktop`, `--uninstall`) and `INSTALL.txt`
-  for installing from a release tarball or checkout without `pip`.
 - `patch`/`unpatch --prefix PATH` now works without `--appid` (umu prefixes).
 
 ## [0.5.0] - 2026-11-05
