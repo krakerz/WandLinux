@@ -17,8 +17,8 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
       - name: Bytecode compile check
@@ -40,8 +40,8 @@ jobs:
     if: inputs.upload
     runs-on: ubuntu-latest # pinned 2026-12
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: Assemble release bundle
@@ -73,7 +73,7 @@ jobs:
           test -f "$stage/pfx/share/applications/wandlinux.desktop"
           "$stage/${{ steps.bundle.outputs.bundle }}/install.sh" --prefix "$stage/pfx" --uninstall
           test ! -e "$stage/pfx/bin/wandlinux"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: build-linux-${{ steps.bundle.outputs.tree }}
           path: ${{ steps.bundle.outputs.file }}
@@ -85,13 +85,13 @@ jobs:
     if: inputs.upload
     runs-on: ubuntu-latest # pinned 2026-12
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
         with:
           version: 9
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "22"
       - name: Build Decky plugin
         working-directory: decky-plugin
         run: |
@@ -112,7 +112,7 @@ jobs:
             echo "file=$zip_name"
             echo "tree=$(git rev-parse 'HEAD^{tree}')"
           } >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: build-decky-${{ steps.decky_bundle.outputs.tree }}
           path: ${{ steps.decky_bundle.outputs.file }}

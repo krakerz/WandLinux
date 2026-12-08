@@ -21,7 +21,7 @@ jobs:
       tree: ${{ steps.tree.outputs.tree }}
       run-id: ${{ steps.lookup.outputs.run-id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: tree
         run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
       - id: lookup
@@ -72,7 +72,7 @@ jobs:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
 
       - name: Resolve version
@@ -94,7 +94,7 @@ jobs:
 
       - name: Download the PR build
         if: steps.tag.outputs.exists == 'false' && needs.find-build.outputs.run-id != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-linux-${{ needs.find-build.outputs.tree }}
           path: dist
@@ -103,7 +103,7 @@ jobs:
 
       - name: Download the PR Decky build
         if: steps.tag.outputs.exists == 'false' && needs.find-build.outputs.run-id != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-decky-${{ needs.find-build.outputs.tree }}
           path: dist
@@ -112,14 +112,14 @@ jobs:
 
       - name: Download this run's build
         if: steps.tag.outputs.exists == 'false' && needs.find-build.outputs.run-id == ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-linux-${{ needs.find-build.outputs.tree }}
           path: dist
 
       - name: Download this run's Decky build
         if: steps.tag.outputs.exists == 'false' && needs.find-build.outputs.run-id == ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-decky-${{ needs.find-build.outputs.tree }}
           path: dist
@@ -151,7 +151,7 @@ jobs:
 
       - name: Draft release
         if: steps.tag.outputs.exists == 'false'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           draft: true
           tag_name: v${{ steps.version.outputs.version }}
