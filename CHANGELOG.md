@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-08
+
+### Fixed
+
+- Added `"type": "module"` to `decky-plugin/package.json` so Decky Loader's
+  frontend loads the plugin as an ES module instead of failing with
+  `Unexpected token 'export'`.
+- Replaced the plugin icon with a custom `WandIcon` SVG in `decky-plugin/src/index.tsx`.
+
 ## [0.7.0] - 2026-12-08
 
 ### Added
