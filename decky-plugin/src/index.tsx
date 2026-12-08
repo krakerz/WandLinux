@@ -39,6 +39,7 @@ interface HealthStatus {
   user_home?: string;
   uid: number;
   plugin_version?: string | null;
+  standalone_prefix?: string;
   wandlinux: { ok: boolean; version: string | null; bin: string | null };
   wemod: {
     ok: boolean;
@@ -69,8 +70,17 @@ const unpatchGame = callable<[string, string], ActionResult>("unpatch_game");
 const attachGame = callable<[string, string, string, boolean, boolean], ActionResult>("attach_game");
 const preparePrefix = callable<
   [string, string, boolean],
-  { ok: boolean; compatdata?: string; prefix?: string; mscorlib?: MscorlibStatus; error?: string }
+  {
+    ok: boolean;
+    compatdata?: string;
+    prefix?: string;
+    initialized?: boolean;
+    proton_name?: string | null;
+    mscorlib?: MscorlibStatus | null;
+    error?: string;
+  }
 >("prepare_prefix");
+const findWemodShortcut = callable<[string], { appid: number | null }>("find_wemod_shortcut");
 const getLaunchOption = callable<[], { command: string }>("get_launch_option");
 const copyToClipboard = callable<[string], { ok: boolean; method?: string; error?: string }>("copy_to_clipboard");
 
@@ -269,22 +279,32 @@ function Content() {
     setBusy(true);
     try {
       let compatdata: string | undefined;
-      if (activeAppId || activeGame?.prefix) {
-        const prep = await preparePrefix(activeAppId, activeGame?.prefix ?? "", sharedLogin);
-        if (!prep.ok) {
-          notify("WandLinux", prep.error || "Could not prepare prefix.");
-          return;
-        }
-        compatdata = prep.compatdata;
+      const prep = await preparePrefix(activeAppId, activeGame?.prefix ?? "", sharedLogin);
+      if (!prep.ok) {
+        notify("WandLinux", prep.error || "Could not prepare prefix.");
+        return;
       }
+      compatdata = prep.compatdata;
 
       const launchOpts = buildWeModShortcutLaunchOptions(compatdata);
-      const shortcut = appStore?.allApps?.find(
-        (a) =>
-          (a.display_name === WEMOD_SHORTCUT_NAME || a.display_name === "WandLinux (WeMod)") &&
-          (a.app_type === 1073741824 || a.appid > 0x80000000)
-      );
-      let shortcutId = shortcut?.appid;
+      const savedId = Number(localStorage.getItem("wandlinux_wemod_shortcut_id") || "0");
+      let shortcutId: number | undefined =
+        savedId && appStore?.GetAppOverviewByAppID?.(savedId) ? savedId : undefined;
+
+      if (!shortcutId) {
+        const found = await findWemodShortcut(exe);
+        if (found?.appid) {
+          shortcutId = found.appid;
+        }
+      }
+      if (!shortcutId) {
+        const shortcut = appStore?.allApps?.find(
+          (a) =>
+            (a.display_name === WEMOD_SHORTCUT_NAME || a.display_name === "WandLinux (WeMod)") &&
+            (a.app_type === 1073741824 || a.appid > 0x80000000)
+        );
+        shortcutId = shortcut?.appid;
+      }
 
       if (!shortcutId) {
         shortcutId = await SteamClient.Apps.AddShortcut(WEMOD_SHORTCUT_NAME, exe, startDir, launchOpts);
@@ -294,26 +314,47 @@ function Content() {
         SteamClient.Apps.SetShortcutLaunchOptions?.(shortcutId, launchOpts);
         SteamClient.Apps.SetAppLaunchOptions?.(shortcutId, launchOpts);
       }
+      if (shortcutId) {
+        localStorage.setItem("wandlinux_wemod_shortcut_id", String(shortcutId));
+      }
 
       if (shortcutId && SteamClient.Apps.GetAvailableCompatTools && SteamClient.Apps.SpecifyCompatTool) {
-        const overview = appStore?.GetAppOverviewByAppID?.(shortcutId);
-        if (!overview?.m_strCompatToolName) {
-          const tools = await SteamClient.Apps.GetAvailableCompatTools(shortcutId);
-          const proton =
-            tools.find((t) => t.strToolName === "proton_experimental") ||
-            tools.find((t) => t.strToolName.startsWith("proton_"));
-          if (proton) {
-            SteamClient.Apps.SpecifyCompatTool(shortcutId, proton.strToolName);
+        const tools = await SteamClient.Apps.GetAvailableCompatTools(shortcutId);
+        const gameTool = activeAppId
+          ? appStore?.GetAppOverviewByAppID?.(Number(activeAppId))?.m_strCompatToolName
+          : undefined;
+        const matchedGameTool =
+          (gameTool && tools.find((t) => t.strToolName === gameTool)?.strToolName) ||
+          (prep.proton_name &&
+            tools.find(
+              (t) => t.strDisplayName === prep.proton_name || t.strToolName === prep.proton_name
+            )?.strToolName);
+
+        if (matchedGameTool) {
+          SteamClient.Apps.SpecifyCompatTool(shortcutId, matchedGameTool);
+        } else {
+          const overview = appStore?.GetAppOverviewByAppID?.(shortcutId);
+          if (!overview?.m_strCompatToolName) {
+            const fallback =
+              tools.find((t) => t.strToolName === "proton_experimental") ||
+              tools.find((t) => t.strToolName.startsWith("proton_"));
+            if (fallback) {
+              SteamClient.Apps.SpecifyCompatTool(shortcutId, fallback.strToolName);
+            }
           }
         }
       }
 
-      notify(
-        "WandLinux",
-        compatdata
-          ? `WeMod shortcut ready for ${activeName}. Launch WeMod from Steam.`
-          : "Created WeMod non-Steam shortcut in Steam."
-      );
+      if (activeAppId || activeGame?.prefix) {
+        notify("WandLinux", `WeMod shortcut ready for ${activeName}. Launch WeMod from Steam.`);
+      } else if (prep.initialized === false) {
+        notify(
+          "WandLinux",
+          "WeMod shortcut ready (standalone prefix). Launch WeMod once, then re-update to patch it."
+        );
+      } else {
+        notify("WandLinux", "WeMod shortcut ready (standalone prefix patched).");
+      }
       await refresh();
     } catch (e) {
       notify("WandLinux Shortcut Error", String(e));

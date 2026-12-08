@@ -159,7 +159,13 @@ def _prepare(
     if umu:
         proc = launch.launch_wemod_umu(pfx, umu[0], exe, extra, umu[1])
     else:
-        proc = launch.launch_wemod(appid, exe, extra)
+        proc = launch.launch_wemod(
+            appid,
+            exe,
+            extra,
+            proton=prefix.proton_for_prefix(pfx),
+            steam_root=getattr(args, "steam_root", None),
+        )
     if getattr(args, "no_autoquit", False):
         say("  auto-quit: disabled")
     elif umu and not marker:

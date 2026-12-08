@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.1] - 2026-12-08
+
+### Fixed
+
+- `launch_wemod` (`wandlinux/launch.py`) now sets `PROTON_VERSION` from the
+  prefix's `config_info` Proton directory so `protontricks-launch` uses the
+  exact Proton version running the game (fixes `wine client error:0: version
+  mismatch` when e.g. `Proton 11.0` is used instead of the default Proton).
+- **Add / Update WeMod Shortcut** in `decky-plugin/src/index.tsx` and
+  `decky-plugin/main.py`:
+  - Deduplicates by saved shortcut ID, `shortcuts.vdf` `Exe` path
+    (`find_wemod_shortcut`), and app name so only one `WeMod` shortcut is
+    created and subsequent runs update it.
+  - Matches the running game's Proton compatibility tool (e.g. Proton 9 / 11)
+    on the `WeMod` shortcut via `SpecifyCompatTool`.
+  - Uses `~/.local/share/wandlinux/prefix` as the dedicated standalone prefix
+    when no game is running, and patches it when initialized.
+
 ## [0.10.0] - 2026-12-08
 
 ### Added
