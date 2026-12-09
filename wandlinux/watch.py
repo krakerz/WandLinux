@@ -250,6 +250,7 @@ def watch(
     game_timeout: float = DEFAULT_GAME_TIMEOUT,
     launcher=None,
     delay: float | None = None,
+    x11_sync=None,
 ) -> int:
     """Poll until the game exits, then close WeMod. Returns a process exit code.
 
@@ -297,6 +298,13 @@ def watch(
         except Exception as e:  # noqa: BLE001 - detached; report and stop
             print(f"watch: WeMod launch failed: {e}", file=sys.stderr, flush=True)
             return 1
+    if x11_sync is None:
+        if procs is processes and os.environ.get("DISPLAY"):
+            from . import x11
+
+            x11_sync = x11.sync_gamescope_windows
+        else:
+            x11_sync = lambda _appid, _pids: (0, 0)
     started = clock()
     wemod_seen = False
     seen_game = launch_when_game_runs
@@ -306,7 +314,9 @@ def watch(
         wemods = wemod_pids(wemod_exe, current)
         if wemods:
             wemod_seen = True
+            x11_sync(appid, wemods)
         elif wemod_seen:
+            x11_sync(appid, [])
             return 0  # WeMod closed by the user: nothing left to do
         elif clock() - started >= start_timeout:
             return 0  # WeMod never started; give up instead of watching forever
