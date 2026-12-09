@@ -108,7 +108,15 @@ def _report(results: list[patch.Result], say=_say) -> bool:
 
 
 def _shared_dir(d: str | None) -> Path:
-    return Path(d).expanduser() if d else extract.find_shared_dir()
+    if not d:
+        return extract.find_shared_dir()
+    p = Path(d).expanduser()
+    if p.exists():
+        return p
+    cand = extract.data_home() / d
+    if cand.exists():
+        return cand
+    return p
 
 
 def _wemod_exe(d: str | None) -> Path:
@@ -136,6 +144,11 @@ def _prepare(
         say("[3/4] shared login: disabled")
     else:
         say("[3/4] shared login: " + userdata.link_userdata(pfx, dry_run=dry, app_dir=app_dir))
+    if not defer:
+        sync_msg = prefix.sync_library_folders(
+            pfx, getattr(args, "steam_root", None), dry_run=dry
+        )
+        say("  steam libraries: " + sync_msg)
     cmd = launch.build_umu_command(exe, extra) if umu else launch.build_command(appid, exe, extra)
     say("[4/4] launch: " + " ".join(cmd))
     if umu:

@@ -192,3 +192,112 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
                 )
             find_mock.assert_not_called()
             self.assertEqual(resolved, custom_pfx.resolve())
+
+    def test_init_proton_prefix_passes_compat_env_via_as_user_cmd(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            home = root / "home"
+            home.mkdir()
+            compat = home / ".local/share/wandlinux/prefix"
+            compat.mkdir(parents=True)
+            proton_dir = root / "Proton - Experimental"
+            proton_dir.mkdir()
+            proton_bin = proton_dir / "proton"
+            proton_bin.write_text("#!/bin/sh\n")
+            steam_root = root / "Steam"
+            steam_root.mkdir()
+
+            def fake_run(cmd, **kwargs):
+                (compat / "pfx" / "drive_c").mkdir(parents=True, exist_ok=True)
+                return mock.Mock(returncode=0)
+
+            with mock.patch("os.geteuid", return_value=0), \
+                 mock.patch("os.getuid", return_value=0), \
+                 mock.patch("subprocess.run", side_effect=fake_run) as run_mock:
+                ok, err = decky_main._init_proton_prefix(
+                    compat, proton_dir, steam_root, "deck", home, 1000
+                )
+
+            self.assertTrue(ok, err)
+            self.assertEqual(err, "")
+            cmd = run_mock.call_args.args[0]
+            self.assertEqual(cmd[:5], ["runuser", "-u", "deck", "--", "env"])
+            self.assertIn(f"STEAM_COMPAT_DATA_PATH={compat}", cmd)
+            self.assertIn(f"STEAM_COMPAT_CLIENT_INSTALL_PATH={steam_root}", cmd)
+            self.assertEqual(cmd[-4:], [str(proton_bin), "run", "cmd", "/c", "exit"][-4:])
+
+    async def test_prepare_prefix_standalone_auto_initializes_patches_and_links(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            steam_root = home / ".local/share/Steam"
+            (steam_root / "config").mkdir(parents=True)
+            (steam_root / "config/config.vdf").write_text(
+                '"CompatToolMapping" { "0" { "name" "proton_experimental" } }'
+            )
+            proton_dir = steam_root / "steamapps/common/Proton - Experimental"
+            proton_dir.mkdir(parents=True)
+            (proton_dir / "proton").write_text("#!/bin/sh\n")
+
+            compat = home / ".local/share/wandlinux/prefix"
+            pfx = compat / "pfx"
+            fake_res = mock.Mock(path=pfx / "mscorlib.dll", status="patched", message="ok")
+
+            def fake_run(cmd, **kwargs):
+                (pfx / "drive_c").mkdir(parents=True, exist_ok=True)
+                return mock.Mock(returncode=0)
+
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main, "_ensure_wandlinux_importable", return_value=True), \
+                 mock.patch("subprocess.run", side_effect=fake_run) as run_mock, \
+                 mock.patch("wandlinux.patch.patch_prefix", return_value=[fake_res]) as patch_mock, \
+                 mock.patch("wandlinux.userdata.link_userdata") as link_mock:
+                res = await decky_main.Plugin().prepare_prefix("", "", shared_login=True)
+
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["initialized"])
+            self.assertEqual(res["proton_tool_name"], "proton_experimental")
+            self.assertEqual(res["proton_name"], "Proton - Experimental")
+            run_mock.assert_called_once()
+            patch_mock.assert_called_once_with(pfx, dry_run=False)
+            link_mock.assert_called_once_with(pfx, dry_run=False, app_dir="WeMod")
+
+    async def test_get_settings_defaults_when_missing(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": ""}, clear=False):
+                res = await decky_main.Plugin().get_settings()
+            self.assertEqual(res, {"ok": True, "launch_delay": 5})
+
+    async def test_get_settings_reads_config_respecting_xdg(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / "home"
+            xdg = Path(d) / "xdg"
+            cfg = xdg / "wandlinux" / "config.json"
+            cfg.parent.mkdir(parents=True)
+            cfg.write_text('{"launch_delay": 14, "other": "keep"}\n')
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": str(xdg)}, clear=False):
+                res = await decky_main.Plugin().get_settings()
+            self.assertEqual(res, {"ok": True, "launch_delay": 14})
+
+    async def test_set_launch_delay_merges_clamps_and_chowns_when_root(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            cfg = home / ".config" / "wandlinux" / "config.json"
+            cfg.parent.mkdir(parents=True)
+            cfg.write_text('{"existing": true}\n')
+            pw = mock.Mock(pw_gid=1001)
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": ""}, clear=False), \
+                 mock.patch("os.geteuid", return_value=0), \
+                 mock.patch("pwd.getpwnam", return_value=pw), \
+                 mock.patch("os.chown") as chown_mock:
+                res = await decky_main.Plugin().set_launch_delay(99)
+            self.assertEqual(res, {"ok": True, "launch_delay": 30})
+            saved = decky_main.json.loads(cfg.read_text())
+            self.assertEqual(saved, {"existing": True, "launch_delay": 30})
+            self.assertEqual(
+                chown_mock.call_args_list,
+                [mock.call(cfg.parent, 1000, 1001), mock.call(cfg, 1000, 1001)],
+            )

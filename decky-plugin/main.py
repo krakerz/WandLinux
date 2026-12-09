@@ -10,6 +10,7 @@ Bridges the Quick Access Menu frontend to the WandLinux Python package/CLI:
 from __future__ import annotations
 
 import json
+import math
 import os
 import pwd
 import re
@@ -86,6 +87,11 @@ _HELPER_EXES = frozenset({
     "plugplay.exe",
     "svchost.exe",
     "rpcss.exe",
+    "lsass.exe",
+    "csrss.exe",
+    "winlogon.exe",
+    "smss.exe",
+    "spoolsv.exe",
     "tabtip.exe",
     "conhost.exe",
     "start.exe",
@@ -96,9 +102,13 @@ _HELPER_EXES = frozenset({
     "winemenubuilder.exe",
     "cmd.exe",
     "wemod.exe",
+    "wemodauxiliaryservice.exe",
     "wand.exe",
     "squirrel.exe",
     "update.exe",
+    "unitycrashhandler64.exe",
+    "unitycrashhandler32.exe",
+    "crashpad_handler.exe",
 })
 
 
@@ -163,6 +173,8 @@ _PASS_ENV = (
     "DBUS_SESSION_BUS_ADDRESS",
     "DISPLAY",
     "WAYLAND_DISPLAY",
+    "STEAM_COMPAT_DATA_PATH",
+    "STEAM_COMPAT_CLIENT_INSTALL_PATH",
 )
 
 
@@ -199,6 +211,53 @@ def _user_env(user_home: Path, uid: int) -> dict[str, str]:
         elif Path("/tmp/.X11-unix/X1").exists():
             env["DISPLAY"] = ":1"
     return env
+
+
+def _init_proton_prefix(
+    compat: Path,
+    proton_dir: Path,
+    steam_root: Path,
+    user: str,
+    user_home: Path,
+    uid: int,
+) -> tuple[bool, str]:
+    """Initialize a Proton prefix by running `proton run cmd /c exit`."""
+    proton_bin = proton_dir / "proton"
+    if not proton_bin.is_file():
+        return False, f"proton script not found in {proton_dir}"
+
+    env = _user_env(user_home, uid)
+    env["STEAM_COMPAT_DATA_PATH"] = str(compat)
+    env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = str(steam_root)
+    run_cmd = _as_user_cmd(user, uid, [str(proton_bin), "run", "cmd", "/c", "exit"], env)
+
+    log_path = user_home / ".local/state/wandlinux/decky-init-prefix.log"
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("w", encoding="utf-8", errors="replace") as log_f:
+            proc = subprocess.run(
+                run_cmd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log_f,
+                stderr=subprocess.STDOUT,
+                timeout=120,
+                check=False,
+            )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, str(e)
+
+    if proc.returncode == 0 and (compat / "pfx" / "drive_c").is_dir():
+        return True, ""
+
+    output = ""
+    try:
+        output = log_path.read_text(encoding="utf-8", errors="replace").strip()
+        if len(output) > 500:
+            output = output[-500:]
+    except OSError:
+        pass
+    return False, output or f"proton exited {proc.returncode}"
 
 
 def _plugin_version() -> str | None:
@@ -478,6 +537,7 @@ class Plugin:
         else:
             return {"ok": False, "error": "wandlinux CLI not found"}
 
+        use_prefix = _is_custom_prefix_path(prefix_path) or not appid
         if _is_custom_prefix_path(prefix_path):
             cmd += ["--prefix", str(prefix_path)]
         elif appid:
@@ -487,7 +547,7 @@ class Plugin:
         else:
             return {"ok": False, "error": "appid or prefix_path is required"}
 
-        if game_exe:
+        if game_exe and use_prefix:
             cmd += ["--game-exe", game_exe]
         if not shared_login:
             cmd.append("--no-shared-login")
@@ -554,7 +614,7 @@ class Plugin:
         shared_login: bool = True,
     ) -> dict[str, Any]:
         """Auto-patch mscorlib.dll and link shared login for a game or standalone prefix."""
-        _, user_home, _ = _target_user()
+        user, user_home, uid = _target_user()
         if not _ensure_wandlinux_importable(user_home):
             return {"ok": False, "error": "wandlinux package not importable"}
         from wandlinux import extract, patch, prefix, userdata
@@ -564,19 +624,46 @@ class Plugin:
         os.environ["HOME"] = str(user_home)
         os.environ["XDG_DATA_HOME"] = str(user_home / ".local/share")
         try:
+            default_tool: str | None = None
+            default_proton: Path | None = None
             if not appid and not prefix_path:
                 compat = user_home / ".local/share/wandlinux/prefix"
                 compat.mkdir(parents=True, exist_ok=True)
                 pfx = compat / "pfx"
+                steam_root: Path | None = None
+                try:
+                    steam_root = prefix.find_steam_root()
+                except prefix.PrefixError:
+                    steam_root = None
+                if steam_root is not None:
+                    default_tool, default_proton = prefix.default_steam_compat_tool(
+                        steam_root
+                    )
                 if not (pfx / "drive_c").is_dir():
-                    return {
-                        "ok": True,
-                        "compatdata": str(compat),
-                        "prefix": str(pfx),
-                        "initialized": False,
-                        "proton_name": None,
-                        "mscorlib": None,
-                    }
+                    if default_proton and steam_root:
+                        ok_init, err = _init_proton_prefix(
+                            compat, default_proton, steam_root, user, user_home, uid
+                        )
+                        if not ok_init:
+                            return {
+                                "ok": False,
+                                "error": f"Failed to initialize standalone prefix: {err}",
+                                "compatdata": str(compat),
+                                "prefix": str(pfx),
+                                "initialized": False,
+                                "proton_tool_name": default_tool,
+                                "proton_name": default_proton.name,
+                            }
+                    else:
+                        return {
+                            "ok": True,
+                            "compatdata": str(compat),
+                            "prefix": str(pfx),
+                            "initialized": False,
+                            "proton_tool_name": default_tool,
+                            "proton_name": None,
+                            "mscorlib": None,
+                        }
             else:
                 pfx = _resolve_prefix(appid, prefix_path)
 
@@ -591,14 +678,21 @@ class Plugin:
                 except extract.ExtractError:
                     pass
                 userdata.link_userdata(pfx, dry_run=False, app_dir=app_dir)
+            prefix.sync_library_folders(pfx, dry_run=False)
             compat = pfx.parent if pfx.name == "pfx" else pfx
             proton_dir = prefix.proton_for_prefix(pfx)
+            proton_name = (
+                proton_dir.name
+                if proton_dir
+                else (default_proton.name if default_proton else None)
+            )
             return {
                 "ok": ok,
                 "compatdata": str(compat),
                 "prefix": str(pfx),
                 "initialized": True,
-                "proton_name": proton_dir.name if proton_dir else None,
+                "proton_tool_name": default_tool,
+                "proton_name": proton_name,
                 "mscorlib": _inspect_mscorlib(pfx),
             }
         except Exception as e:  # noqa: BLE001
@@ -620,6 +714,67 @@ class Plugin:
             return {"command": "~/.wandlinux %command%"}
         bin_path = _find_wandlinux_bin(user_home) or "wandlinux"
         return {"command": f"{bin_path} steam -- %command%"}
+
+    async def get_settings(self) -> dict[str, Any]:
+        _, user_home, uid = _target_user()
+        env = _user_env(user_home, uid)
+        xdg_cfg = env.get("XDG_CONFIG_HOME")
+        base = Path(xdg_cfg).expanduser() if xdg_cfg else user_home / ".config"
+        cfg = base / "wandlinux" / "config.json"
+        delay: int | float = 5
+        if cfg.is_file():
+            try:
+                data = json.loads(cfg.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, json.JSONDecodeError):
+                data = None
+            if isinstance(data, dict):
+                raw = data.get("launch_delay")
+                if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw):
+                    clamped = max(0.0, min(60.0, float(raw)))
+                    delay = int(clamped) if clamped.is_integer() else clamped
+        return {"ok": True, "launch_delay": delay}
+
+    async def set_launch_delay(self, seconds: float = 5) -> dict[str, Any]:
+        user, user_home, uid = _target_user()
+        env = _user_env(user_home, uid)
+        xdg_cfg = env.get("XDG_CONFIG_HOME")
+        base = Path(xdg_cfg).expanduser() if xdg_cfg else user_home / ".config"
+        cfg = base / "wandlinux" / "config.json"
+
+        try:
+            raw_val = float(seconds)
+        except (TypeError, ValueError):
+            raw_val = 5.0
+        if not math.isfinite(raw_val):
+            raw_val = 5.0
+        clamped = max(0.0, min(30.0, raw_val))
+        val: int | float = int(clamped) if clamped.is_integer() else clamped
+
+        data: dict[str, Any] = {}
+        if cfg.is_file():
+            try:
+                existing = json.loads(cfg.read_text(encoding="utf-8", errors="replace"))
+                if isinstance(existing, dict):
+                    data = existing
+            except (OSError, json.JSONDecodeError):
+                pass
+        data["launch_delay"] = val
+
+        try:
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            if os.geteuid() == 0:
+                gid = uid
+                if user:
+                    try:
+                        gid = pwd.getpwnam(user).pw_gid
+                    except KeyError:
+                        pass
+                os.chown(cfg.parent, uid, gid)
+                os.chown(cfg, uid, gid)
+        except OSError as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True, "launch_delay": val}
 
     async def copy_to_clipboard(self, text: str = "") -> dict[str, Any]:
         if not text:

@@ -6,6 +6,7 @@ import {
   PanelSection,
   PanelSectionRow,
   Router,
+  SliderField,
   ToggleField,
 } from "@decky/ui";
 import { FaCheckCircle, FaExclamationTriangle } from "react-icons/fa";
@@ -75,6 +76,7 @@ const preparePrefix = callable<
     compatdata?: string;
     prefix?: string;
     initialized?: boolean;
+    proton_tool_name?: string | null;
     proton_name?: string | null;
     mscorlib?: MscorlibStatus | null;
     error?: string;
@@ -83,6 +85,8 @@ const preparePrefix = callable<
 const findWemodShortcut = callable<[string], { appid: number | null }>("find_wemod_shortcut");
 const getLaunchOption = callable<[], { command: string }>("get_launch_option");
 const copyToClipboard = callable<[string], { ok: boolean; method?: string; error?: string }>("copy_to_clipboard");
+const getSettings = callable<[], { ok: boolean; launch_delay?: number; error?: string }>("get_settings");
+const setLaunchDelay = callable<[number], { ok: boolean; launch_delay?: number; error?: string }>("set_launch_delay");
 
 declare const SteamClient: {
   Apps?: {
@@ -201,6 +205,7 @@ function Content() {
   const [launchCmd, setLaunchCmd] = useState<string>("wandlinux steam -- %command%");
   const [sharedLogin, setSharedLogin] = useState<boolean>(true);
   const [autoQuit, setAutoQuit] = useState<boolean>(true);
+  const [launchDelay, setLaunchDelayState] = useState<number>(5);
   const [busy, setBusy] = useState<boolean>(false);
   const [existingLaunchOpts, setExistingLaunchOpts] = useState<string>("");
   const [fallbackMscorlib, setFallbackMscorlib] = useState<MscorlibStatus | null>(null);
@@ -216,14 +221,16 @@ function Content() {
 
   const refresh = useCallback(async () => {
     try {
-      const [h, g, l] = await Promise.all([
+      const [h, g, l, s] = await Promise.all([
         healthCheck(),
         getRunningGames(),
         getLaunchOption(),
+        getSettings(),
       ]);
       setHealth(h);
       setGames(g);
       if (l?.command) setLaunchCmd(l.command);
+      if (typeof s?.launch_delay === "number") setLaunchDelayState(s.launch_delay);
 
       const curMain = Router.MainRunningApp;
       const curMainId = isWemodApp(curMain) ? "" : (curMain?.appid ? String(curMain.appid) : "");
@@ -341,15 +348,16 @@ function Content() {
       }
 
       if (!shortcutId) {
-        shortcutId = await SteamClient.Apps.AddShortcut(WEMOD_SHORTCUT_NAME, exe, startDir, launchOpts);
-      } else {
+        // SteamClient.Apps.AddShortcut's 4th param is iconPath, not launchOptions;
+        // always apply name/exe/dir/launchOptions explicitly once shortcutId is known.
+        shortcutId = await SteamClient.Apps.AddShortcut(WEMOD_SHORTCUT_NAME, exe, startDir, "");
+      }
+      if (shortcutId) {
         SteamClient.Apps.SetShortcutName?.(shortcutId, WEMOD_SHORTCUT_NAME);
         SteamClient.Apps.SetShortcutExe?.(shortcutId, exe);
         SteamClient.Apps.SetShortcutStartDir?.(shortcutId, startDir);
         SteamClient.Apps.SetShortcutLaunchOptions?.(shortcutId, launchOpts);
         SteamClient.Apps.SetAppLaunchOptions?.(shortcutId, launchOpts);
-      }
-      if (shortcutId) {
         localStorage.setItem("wandlinux_wemod_shortcut_id", String(shortcutId));
       }
 
@@ -357,11 +365,30 @@ function Content() {
         const overview = appStore?.GetAppOverviewByAppID?.(shortcutId);
         if (!overview?.m_strCompatToolName) {
           const tools = await SteamClient.Apps.GetAvailableCompatTools(shortcutId);
-          const fallback =
+          const protonName = prep.proton_name;
+          const exactTool = prep.proton_tool_name
+            ? tools.find((t) => t.strToolName === prep.proton_tool_name)
+            : undefined;
+          const matchedByName =
+            !exactTool && protonName
+              ? tools.find(
+                  (t) =>
+                    t.strDisplayName === protonName ||
+                    t.strToolName === protonName ||
+                    t.strDisplayName?.startsWith(protonName) ||
+                    t.strToolName.startsWith(protonName)
+                )
+              : undefined;
+          const fallbackTool =
             tools.find((t) => t.strToolName === "proton_experimental") ||
             tools.find((t) => t.strToolName.startsWith("proton_"));
-          if (fallback) {
-            SteamClient.Apps.SpecifyCompatTool(shortcutId, fallback.strToolName);
+          const chosenToolName =
+            exactTool?.strToolName ||
+            matchedByName?.strToolName ||
+            prep.proton_tool_name ||
+            fallbackTool?.strToolName;
+          if (chosenToolName) {
+            SteamClient.Apps.SpecifyCompatTool(shortcutId, chosenToolName);
           }
         }
       }
@@ -506,6 +533,22 @@ function Content() {
           <ButtonItem layout="below" onClick={handleCopyLaunchOption}>
             Copy Launch Option
           </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <SliderField
+            label="Launch delay"
+            description="Seconds to wait after game starts before opening WeMod (helps Unity games finish loading)"
+            value={launchDelay}
+            min={0}
+            max={30}
+            step={1}
+            showValue={true}
+            valueSuffix="s"
+            onChange={(val) => {
+              setLaunchDelayState(val);
+              void setLaunchDelay(val);
+            }}
+          />
         </PanelSectionRow>
       </PanelSection>
 

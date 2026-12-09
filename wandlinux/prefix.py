@@ -413,6 +413,60 @@ def proton_from_steam_config(
     )
 
 
+def default_steam_compat_tool(
+    steam_root: str | os.PathLike | None = None,
+) -> tuple[str | None, Path | None]:
+    """Return ``(tool_name, proton_dir)`` for Steam's default or fallback Proton."""
+    try:
+        root = find_steam_root(steam_root)
+    except PrefixError:
+        return None, None
+
+    vdf = root / "config/config.vdf"
+    try:
+        text = vdf.read_text(errors="replace")
+    except OSError:
+        text = ""
+    if text:
+        mapping = _parse_vdf_section(text, "CompatToolMapping")
+        default_entry = mapping.get("0")
+        tool_name = (
+            default_entry.get("name", "") if isinstance(default_entry, dict) else ""
+        )
+        if tool_name:
+            proton_dir = _find_custom_compat_tool(
+                root, tool_name
+            ) or _find_official_proton(root, tool_name)
+            if proton_dir is not None:
+                return tool_name, proton_dir
+
+    for name in (
+        "proton_experimental",
+        "proton_10",
+        "proton_9",
+        "proton_11",
+        "proton_hotfix",
+        "proton_8",
+    ):
+        proton_dir = _find_official_proton(root, name)
+        if proton_dir is not None:
+            return name, proton_dir
+
+    for lib in library_paths(root):
+        common = lib / "steamapps/common"
+        if not common.is_dir():
+            continue
+        try:
+            candidates = sorted(common.glob("Proton*"))
+        except OSError:
+            continue
+        for d in candidates:
+            if d.is_dir() and (d / "proton").is_file():
+                return None, d
+
+    return None, None
+
+
 def resolve_proton(
     appid: str | int | None = None,
     wine_prefix: Path | None = None,
@@ -436,15 +490,24 @@ def proton_display_name(
     proton_dir: Path,
     steam_root: str | os.PathLike | None = None,
 ) -> str:
-    """Return the human/protontricks display name for a Proton directory."""
+    """Return the ``PROTON_VERSION`` name that ``protontricks`` expects for ``proton_dir``.
+
+    For custom compatibility tools (``compatibilitytool.vdf``), ``protontricks``
+    matches the internal tool key under ``compat_tools`` (e.g.
+    ``proton-cachyos-slr``, ``UMU-Proton-10.0-4-proton``), not ``display_name``.
+    For official Steam Proton installs, it matches ``name`` in ``appmanifest_*.acf``.
+    """
     vdf = proton_dir / "compatibilitytool.vdf"
     if vdf.is_file():
         try:
-            m = _DISPLAY_NAME_RE.search(vdf.read_text(errors="replace"))
+            compat_tools = _parse_vdf_section(
+                vdf.read_text(errors="replace"), "compat_tools"
+            )
         except OSError:
-            m = None
-        if m:
-            return _unescape_vdf(m.group(1))
+            compat_tools = {}
+        for tool_key, entry in compat_tools.items():
+            if isinstance(entry, dict) and tool_key:
+                return tool_key
     if proton_dir.parent.name == "common":
         steamapps = proton_dir.parent.parent
         for acf in sorted(steamapps.glob("appmanifest_*.acf")):
@@ -481,3 +544,76 @@ def proton_for_prefix(wine_prefix: Path) -> Path | None:
             if cand.is_dir():
                 return cand
     return None
+
+
+def _vdf_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _to_wine_z_path(path: Path) -> str:
+    return "Z:" + str(path).replace("/", "\\")
+
+
+def sync_library_folders(
+    pfx: Path,
+    steam_root: str | os.PathLike | None = None,
+    dry_run: bool = False,
+) -> str:
+    """Write all host Steam libraries into the prefix's ``libraryfolders.vdf``.
+
+    Proton only puts the primary Steam dir plus ``S:\\`` (that single game's
+    library) in ``drive_c/Program Files (x86)/Steam/steamapps/libraryfolders.vdf``.
+    Syncing every host library as stable ``Z:\\...`` paths lets WeMod see the
+    full Steam library consistently across prefixes (and standalone WeMod).
+    """
+    try:
+        root = find_steam_root(steam_root)
+    except PrefixError:
+        return "skipped (Steam root not found)"
+    libs = [lib for lib in library_paths(root) if lib.is_dir()]
+    if not libs:
+        return "skipped (no Steam libraries)"
+
+    # WeMod treats key "0" as the primary Steam dir and scans numeric keys
+    # "1", "2", ... as child libraries (same layout Proton writes).
+    # For whichever library Proton mapped to `dosdevices/s:`, keep `S:\` so
+    # WeMod's expected exe path matches the running game's `S:\...` image path.
+    s_target: Path | None = None
+    s_link = pfx / "dosdevices/s:"
+    if s_link.exists():
+        try:
+            s_target = s_link.resolve()
+        except OSError:
+            s_target = None
+
+    def _win_lib(lib: Path) -> str:
+        if s_target is not None:
+            try:
+                if lib.resolve() == s_target:
+                    return "S:\\"
+            except OSError:
+                pass
+        return _to_wine_z_path(lib)
+
+    win_paths = [_win_lib(libs[0]), *(_win_lib(lib) for lib in libs)]
+    if s_target is not None and "S:\\" not in win_paths:
+        win_paths.append("S:\\")
+
+    lines = ['"LibraryFolders"', "{"]
+    for idx, win_path in enumerate(win_paths):
+        lines.append(f'\t"{idx}"')
+        lines.append("\t{")
+        lines.append(f'\t\t"path"\t\t"{_vdf_escape(win_path)}"')
+        lines.append("\t}")
+    lines.append("}")
+    content = "\n".join(lines) + "\n"
+
+    target = pfx / "drive_c/Program Files (x86)/Steam/steamapps/libraryfolders.vdf"
+    if dry_run:
+        return f"would sync {len(libs)} libraries -> {target}"
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    except OSError as e:
+        return f"skipped ({e})"
+    return f"synced {len(libs)} libraries"

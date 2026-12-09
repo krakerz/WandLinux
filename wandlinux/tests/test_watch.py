@@ -1,3 +1,4 @@
+import os
 import signal
 import tempfile
 import unittest
@@ -77,6 +78,24 @@ class WatchHelpers(unittest.TestCase):
                  "/media/lib/steamapps/common/Dave the Diver/DaveTheDiver.exe"),
             proc(5, r"S:\steamapps\common\Dave the Diver\UnityCrashHandler64.exe",
                  "--attach", "5", "1"),
+        ]
+        self.assertEqual(watch._matching(procs, marker), [1])
+
+    def test_wemod_pids_matches_wine_single_token_cmdline(self):
+        # Wine packs the full Windows command line into argv[0] without NULs.
+        procs = [
+            proc(1, r"Z:\opt\wemod\WeMod.exe --no-sandbox"),
+            proc(2, r"Z:\opt\wemod\WeMod.exe --type=gpu-process --no-sandbox"),
+            proc(3, r'"Z:\opt\wemod\WeModAuxiliaryService.exe" --pipe=abc'),
+            proc(4, r"Z:\opt\wemod\resources\app.asar.unpacked\capture.exe --foo"),
+        ]
+        self.assertEqual(watch.wemod_pids(WEMOD_EXE, procs), [1, 2, 3])
+
+    def test_game_match_wine_single_token_with_args(self):
+        marker = "steamapps/common/dave the diver"
+        procs = [
+            proc(1, GAME_EXE + " -popupwindow"),
+            proc(2, r'c:\windows\system32\steam.exe "' + GAME_EXE + '"'),
         ]
         self.assertEqual(watch._matching(procs, marker), [1])
 
@@ -164,6 +183,32 @@ class WatchLoop(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(launched, [(42, WEMOD_EXE, [])])
 
+    def test_deferred_launch_exits_after_grace_when_game_and_wemod_both_gone(self):
+        # Even if WeMod already exited (or never appeared in wemod_pids), the
+        # watcher must exit after `grace` rather than hanging for `start_timeout`.
+        game = proc(100, GAME_EXE)
+        script = iter([[game], [], [], []])
+        state = {"now": 0.0}
+
+        def fake_sleep(s):
+            state["now"] += s
+
+        rc = watch.watch(
+            42,
+            WEMOD_EXE,
+            marker="steamapps/common/dave the diver",
+            grace=5.0,
+            start_timeout=90.0,
+            procs=lambda: next(script),
+            kill=mock.Mock(side_effect=ProcessLookupError),
+            sleep=fake_sleep,
+            clock=lambda: state["now"],
+            launch_when_game_runs=True,
+            launcher=lambda *a: None,
+        )
+        self.assertEqual(rc, 0)
+        self.assertLess(state["now"], 30.0)
+
     def test_deferred_launch_gives_up_if_game_never_starts(self):
         launched = []
         state = {"now": 0.0}
@@ -239,16 +284,101 @@ class SpawnWatcher(unittest.TestCase):
         popen.assert_not_called()
 
     def test_spawns_detached(self):
-        with mock.patch("wandlinux.watch.watcher_running", return_value=False), mock.patch(
-            "wandlinux.watch.subprocess.Popen"
-        ) as popen:
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.dict("os.environ", {"XDG_STATE_HOME": d}), \
+             mock.patch("wandlinux.watch.watcher_running", return_value=False), \
+             mock.patch("wandlinux.watch.subprocess.Popen") as popen:
             watch.spawn_watcher(42, WEMOD_EXE, steam_root="/steam")
-        args = popen.call_args.args[0]
-        self.assertIn("-m", args)
-        self.assertIn("wandlinux.watch", args)
-        self.assertIn("42", args)
-        self.assertIn("/steam", args)
+            args = popen.call_args.args[0]
+            self.assertIn("-m", args)
+            self.assertIn("wandlinux.watch", args)
+            self.assertIn("42", args)
+            self.assertIn("/steam", args)
+            self.assertTrue((Path(d) / "wandlinux/watch-42.log").is_file())
         self.assertTrue(popen.call_args.kwargs["start_new_session"])
+
+
+class LaunchDelay(unittest.TestCase):
+    def test_default_when_no_env_or_config(self):
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": d}, clear=False):
+            os.environ.pop("WANDLINUX_LAUNCH_DELAY", None)
+            self.assertEqual(watch.configured_launch_delay(), 5.0)
+
+    def test_reads_config_json(self):
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": d}, clear=False):
+            os.environ.pop("WANDLINUX_LAUNCH_DELAY", None)
+            cfg = Path(d) / "wandlinux" / "config.json"
+            cfg.parent.mkdir(parents=True)
+            cfg.write_text('{"launch_delay": 12}\n')
+            self.assertEqual(watch.configured_launch_delay(), 12.0)
+
+    def test_env_overrides_config_json(self):
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": d, "WANDLINUX_LAUNCH_DELAY": "15"}, clear=False):
+            cfg = Path(d) / "wandlinux" / "config.json"
+            cfg.parent.mkdir(parents=True)
+            cfg.write_text('{"launch_delay": 12}\n')
+            self.assertEqual(watch.configured_launch_delay(), 15.0)
+
+    def test_clamping_and_invalid_values(self):
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": d, "WANDLINUX_LAUNCH_DELAY": "-3"}, clear=False):
+            self.assertEqual(watch.configured_launch_delay(), 0.0)
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": d, "WANDLINUX_LAUNCH_DELAY": "120"}, clear=False):
+            self.assertEqual(watch.configured_launch_delay(), 60.0)
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": d, "WANDLINUX_LAUNCH_DELAY": "not-a-number"}, clear=False):
+            cfg = Path(d) / "wandlinux" / "config.json"
+            cfg.parent.mkdir(parents=True)
+            cfg.write_text('{"launch_delay": true}\n')
+            self.assertEqual(watch.configured_launch_delay(), 5.0)
+
+    def test_watch_uses_explicit_delay(self):
+        game = proc(100, GAME_EXE)
+        wemod = proc(200, r"Z:\opt\wemod\WeMod.exe")
+        sleeps: list[float] = []
+        script = iter([[game], [game, wemod], []])
+
+        rc = watch.watch(
+            42,
+            WEMOD_EXE,
+            marker="steamapps/common/dave the diver",
+            interval=3.0,
+            procs=lambda: next(script),
+            kill=mock.Mock(),
+            sleep=sleeps.append,
+            clock=lambda: 0.0,
+            launch_when_game_runs=True,
+            launcher=lambda *a: None,
+            delay=12.0,
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn(12.0, sleeps)
+
+    def test_watch_zero_delay_skips_settle_sleep(self):
+        game = proc(100, GAME_EXE)
+        wemod = proc(200, r"Z:\opt\wemod\WeMod.exe")
+        sleeps: list[float] = []
+        script = iter([[game], [game, wemod], []])
+
+        rc = watch.watch(
+            42,
+            WEMOD_EXE,
+            marker="steamapps/common/dave the diver",
+            interval=3.0,
+            procs=lambda: next(script),
+            kill=mock.Mock(),
+            sleep=sleeps.append,
+            clock=lambda: 0.0,
+            launch_when_game_runs=True,
+            launcher=lambda *a: None,
+            delay=0.0,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(sleeps, [3.0])
 
 
 if __name__ == "__main__":

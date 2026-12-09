@@ -35,10 +35,13 @@ export function stripInjectedLaunchOption(existing: string): string {
   return cleaned === "%command%" ? "" : cleaned;
 }
 
+const WEMOD_LAYER_ISOLATION =
+  "VK_LOADER_LAYERS_DISABLE=~all~ VK_LOADER_LAYERS_ALLOW=VK_LAYER_MESA_device_select ENABLE_GAMESCOPE_WSI=0 DISABLE_LSFGVK=1 DISABLE_LSFG=1";
+
 export function buildWeModShortcutLaunchOptions(compatdata?: string): string {
   if (!compatdata) {
-    return "%command% --no-sandbox";
+    return `${WEMOD_LAYER_ISOLATION} %command% --no-sandbox`;
   }
   const escaped = compatdata.replace(/"/g, '\\"');
-  return `STEAM_COMPAT_DATA_PATH="${escaped}" %command% --no-sandbox`;
+  return `STEAM_COMPAT_DATA_PATH="${escaped}" ${WEMOD_LAYER_ISOLATION} %command% --no-sandbox`;
 }
