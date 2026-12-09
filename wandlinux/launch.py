@@ -26,22 +26,76 @@ class LaunchError(Exception):
 # preload, Proton's WINEDLLPATH) is meant for the game, not for a second Wine
 # process started by protontricks. Inherited, it breaks OpenGL in WeMod's
 # Chromium ("Failed to find a suitable pixel format") so no window appears.
+# Performance/HUD/frame-gen/upscaler hooks from Steam Launch Options (lsfg-vk,
+# MangoHud, vkBasalt, obs-vkcapture, DXVK HUD/FPS caps, etc.) must likewise stay
+# on the game and never hook WeMod's Chromium swapchain or input.
 _SCRUB_VARS = (
     "LD_LIBRARY_PATH",
     "LD_PRELOAD",
+    "LD_AUDIT",
     "SYSTEM_LD_LIBRARY_PATH",
     "STEAM_RUNTIME",
     "STEAM_RUNTIME_LIBRARY_PATH",
     "WINEDLLPATH",
-    "ENABLE_VK_LAYER_VALVE_steam_overlay_1",
+    # Vulkan layer injection / search-path overrides (VK_INSTANCE_LAYERS and
+    # VK_LOADER_LAYERS_ENABLE take precedence over VK_LOADER_LAYERS_DISABLE).
+    "VK_INSTANCE_LAYERS",
+    "VK_LOADER_LAYERS_ENABLE",
+    "VK_LOADER_LAYERS_ALLOW",
+    "VK_LOADER_LAYERS_DISABLE",
+    "VK_LAYER_PATH",
+    "VK_ADD_LAYER_PATH",
+    "VK_IMPLICIT_LAYER_PATH",
+    "VK_ADD_IMPLICIT_LAYER_PATH",
+    # Game HUDs, FPS caps, and Proton display tweaks meant only for the game.
+    "GALLIUM_HUD",
+    "MESA_OVERLAY_CONFIG",
+    "DXVK_HUD",
+    "DXVK_FRAME_RATE",
+    "DXVK_CONFIG",
+    "DXVK_CONFIG_FILE",
+    "VKD3D_CONFIG",
+    "WINE_FULLSCREEN_FSR",
+    "WINE_FULLSCREEN_FSR_STRENGTH",
+    "PROTON_ENABLE_HDR",
+    "PROTON_FSR4_UPGRADE",
+    "PROTON_ENABLE_NVAPI",
+    "PROTON_ENABLE_NGX_UPDATER",
+    "ENABLE_VKBASALT",
+    "OBS_USE_EGL",
 )
+
+_SCRUB_PREFIXES = (
+    "ENABLE_VK_LAYER_",
+    "LSFG",
+    "ENABLE_LSFG",
+    "MANGOHUD",
+    "VKBASALT",
+    "OBS_VKCAPTURE",
+)
+
+# Blanket-disable all implicit and explicit Vulkan layers for WeMod's process
+# via the Khronos Vulkan Loader (1.3.234+), so unknown/future frame-gen, HUD,
+# or post-processing layers cannot hook WeMod. Keep Mesa's device selector so
+# multi-GPU systems still pick the primary GPU (harmless on Steam Deck APU).
+_VK_LAYERS_DISABLE = "~all~"
+_VK_LAYERS_ALLOW = "VK_LAYER_MESA_device_select"
 
 
 def clean_env(env: dict[str, str] | None = None) -> dict[str, str]:
-    """Copy of ``env`` without Steam-runtime/Proton variables that poison a host Wine."""
+    """Copy of ``env`` isolated from Steam-runtime, Vulkan layers, and game HUD/frame-gen hooks."""
     out = dict(os.environ if env is None else env)
     for k in _SCRUB_VARS:
         out.pop(k, None)
+    for k in [k for k in out if k.startswith(_SCRUB_PREFIXES)]:
+        out.pop(k, None)
+    if out.get("WANDLINUX_KEEP_LAYERS") != "1":
+        out["VK_LOADER_LAYERS_DISABLE"] = _VK_LAYERS_DISABLE
+        out["VK_LOADER_LAYERS_ALLOW"] = _VK_LAYERS_ALLOW
+        out["ENABLE_GAMESCOPE_WSI"] = "0"
+    # Belt-and-suspenders for older Vulkan loaders (<1.3.234) or layers with custom toggles.
+    out["DISABLE_LSFGVK"] = "1"
+    out["DISABLE_LSFG"] = "1"
     if "PATH" in out:
         out["PATH"] = ":".join(
             p for p in out["PATH"].split(":") if p and "/steam-runtime" not in p

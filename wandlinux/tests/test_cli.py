@@ -217,6 +217,14 @@ class CliTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn(f"PROTONPATH={proton}", out)
 
+    def test_shared_dir_resolves_bare_build_name_in_data_home(self):
+        with tempfile.TemporaryDirectory() as d:
+            data_home = Path(d) / "wandlinux"
+            build = data_home / "wemod-11.6.0"
+            build.mkdir(parents=True)
+            with mock.patch.object(cli.extract, "data_home", return_value=data_home):
+                self.assertEqual(cli._shared_dir("wemod-11.6.0"), build)
+
     def test_setup_from_dir(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

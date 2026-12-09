@@ -227,10 +227,10 @@ class ProtonResolutionTests(unittest.TestCase):
             custom = root / "custom-folder"
             custom.mkdir()
             (custom / "compatibilitytool.vdf").write_text(
-                '"compatibilitytools" { "compat_tools" { "k" { "display_name" "GE-Proton9-20 (Custom)" } } }'
+                '"compatibilitytools" { "compat_tools" { "proton-cachyos-slr" { "display_name" "proton-cachyos-11.0-20261015 (steam linux runtime)" } } }'
             )
             self.assertEqual(
-                prefix.proton_display_name(custom), "GE-Proton9-20 (Custom)"
+                prefix.proton_display_name(custom), "proton-cachyos-slr"
             )
 
             steamapps = root / "steamapps"
@@ -287,3 +287,121 @@ class ProtonResolutionTests(unittest.TestCase):
                 prefix.resolve_proton(appid="42", wine_prefix=pfx, steam_root=root, proc_root=proc),
                 p_live,
             )
+
+    def test_default_steam_compat_tool_custom_official_and_fallback(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / "config").mkdir()
+            custom_dir = root / "compatibilitytools.d" / "ge-folder"
+            custom_dir.mkdir(parents=True)
+            (custom_dir / "compatibilitytool.vdf").write_text(
+                '"compatibilitytools" { "compat_tools" { "GE-Proton9-20" { "display_name" "GE-Proton9-20" } } }'
+            )
+            common = root / "steamapps/common"
+            exp = common / "Proton - Experimental"
+            exp.mkdir(parents=True)
+
+            # Custom tool in CompatToolMapping["0"]
+            (root / "config/config.vdf").write_text(
+                '"CompatToolMapping" { "0" { "name" "GE-Proton9-20" } }'
+            )
+            self.assertEqual(
+                prefix.default_steam_compat_tool(root),
+                ("GE-Proton9-20", custom_dir),
+            )
+
+            # Official tool in CompatToolMapping["0"]
+            (root / "config/config.vdf").write_text(
+                '"CompatToolMapping" { "0" { "name" "proton_experimental" } }'
+            )
+            self.assertEqual(
+                prefix.default_steam_compat_tool(root),
+                ("proton_experimental", exp),
+            )
+
+            # Fallback to proton_experimental when "0" is missing/unresolved
+            (root / "config/config.vdf").write_text(
+                '"CompatToolMapping" { "0" { "name" "nonexistent_tool" } }'
+            )
+            self.assertEqual(
+                prefix.default_steam_compat_tool(root),
+                ("proton_experimental", exp),
+            )
+
+            # Fallback to Proton* dir scan when no known official name exists
+            exp.rmdir()
+            custom_proton_common = common / "Proton Custom"
+            custom_proton_common.mkdir(parents=True)
+            (custom_proton_common / "proton").write_text("#!/bin/sh\n")
+            self.assertEqual(
+                prefix.default_steam_compat_tool(root),
+                (None, custom_proton_common),
+            )
+
+    def test_sync_library_folders_writes_all_host_libraries(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "Steam"
+            lib2 = Path(t) / "SteamLibrary2"
+            lib3 = Path(t) / "SteamLibrary3"
+            (root / "steamapps").mkdir(parents=True)
+            lib2.mkdir()
+            lib3.mkdir()
+            (root / "steamapps/libraryfolders.vdf").write_text(
+                f'"libraryfolders" {{ "0" {{ "path" "{root}" }} '
+                f'"1" {{ "path" "{lib2}" }} "2" {{ "path" "{lib3}" }} }}'
+            )
+            pfx = Path(t) / "pfx"
+            (pfx / "drive_c").mkdir(parents=True)
+
+            dry_msg = prefix.sync_library_folders(pfx, steam_root=root, dry_run=True)
+            self.assertIn("would sync 3 libraries", dry_msg)
+            vdf = pfx / "drive_c/Program Files (x86)/Steam/steamapps/libraryfolders.vdf"
+            self.assertFalse(vdf.exists())
+
+            msg = prefix.sync_library_folders(pfx, steam_root=root, dry_run=False)
+            self.assertEqual(msg, "synced 3 libraries")
+            text = vdf.read_text()
+            self.assertIn(f'"0"\n\t{{\n\t\t"path"\t\t"Z:{str(root).replace("/", "\\\\")}"', text)
+            self.assertIn(f'"1"\n\t{{\n\t\t"path"\t\t"Z:{str(root).replace("/", "\\\\")}"', text)
+            self.assertIn(f'"2"\n\t{{\n\t\t"path"\t\t"Z:{str(lib2).replace("/", "\\\\")}"', text)
+            self.assertIn(f'"3"\n\t{{\n\t\t"path"\t\t"Z:{str(lib3).replace("/", "\\\\")}"', text)
+            self.assertNotIn('"S:\\\\"', text)
+
+    def test_sync_library_folders_uses_s_drive_for_mapped_library(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "Steam"
+            lib2 = Path(t) / "SteamLibrary2"
+            lib3 = Path(t) / "SteamLibrary3"
+            (root / "steamapps").mkdir(parents=True)
+            lib2.mkdir()
+            lib3.mkdir()
+            (root / "steamapps/libraryfolders.vdf").write_text(
+                f'"libraryfolders" {{ "0" {{ "path" "{root}" }} '
+                f'"1" {{ "path" "{lib2}" }} "2" {{ "path" "{lib3}" }} }}'
+            )
+            pfx = Path(t) / "pfx"
+            (pfx / "dosdevices").mkdir(parents=True)
+            (pfx / "dosdevices/s:").symlink_to(lib2)
+
+            msg = prefix.sync_library_folders(pfx, steam_root=root)
+            self.assertEqual(msg, "synced 3 libraries")
+            vdf = pfx / "drive_c/Program Files (x86)/Steam/steamapps/libraryfolders.vdf"
+            text = vdf.read_text()
+            self.assertIn('"2"\n\t{\n\t\t"path"\t\t"S:\\\\"', text)
+            self.assertNotIn(f'Z:{str(lib2).replace("/", "\\\\")}', text)
+            self.assertIn(f'"3"\n\t{{\n\t\t"path"\t\t"Z:{str(lib3).replace("/", "\\\\")}"', text)
+
+    def test_sync_library_folders_preserves_unlisted_s_drive(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "Steam"
+            extra = Path(t) / "ExtraLib"
+            (root / "steamapps").mkdir(parents=True)
+            extra.mkdir()
+            pfx = Path(t) / "pfx"
+            (pfx / "dosdevices").mkdir(parents=True)
+            (pfx / "dosdevices/s:").symlink_to(extra)
+
+            msg = prefix.sync_library_folders(pfx, steam_root=root)
+            self.assertEqual(msg, "synced 1 libraries")
+            vdf = pfx / "drive_c/Program Files (x86)/Steam/steamapps/libraryfolders.vdf"
+            self.assertIn('"S:\\\\"', vdf.read_text())

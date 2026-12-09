@@ -19,6 +19,11 @@ _HELPERS = frozenset(
         "plugplay.exe",
         "svchost.exe",
         "rpcss.exe",
+        "lsass.exe",
+        "csrss.exe",
+        "winlogon.exe",
+        "smss.exe",
+        "spoolsv.exe",
         "tabtip.exe",
         "conhost.exe",
         "start.exe",
@@ -29,9 +34,13 @@ _HELPERS = frozenset(
         "winemenubuilder.exe",
         "cmd.exe",
         "wemod.exe",
+        "wemodauxiliaryservice.exe",
         "wand.exe",
         "squirrel.exe",
         "update.exe",
+        "unitycrashhandler64.exe",
+        "unitycrashhandler32.exe",
+        "crashpad_handler.exe",
     }
 )
 

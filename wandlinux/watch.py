@@ -14,6 +14,8 @@ WeMod never leaves a watcher behind.
 from __future__ import annotations
 
 import argparse
+import json
+import math
 import os
 import re
 import signal
@@ -32,10 +34,51 @@ KILL_TIMEOUT = 5.0
 DEFAULT_GAME_TIMEOUT = 600.0  # how long to wait for the game before giving up
 GAME_SETTLE = 5.0  # let the game's wineserver finish starting before joining it
 
+
+def config_path() -> Path:
+    """Return the user WandLinux config file path."""
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
+    return base / "wandlinux" / "config.json"
+
+
+def _parse_delay(raw: object) -> float | None:
+    if isinstance(raw, bool) or raw is None:
+        return None
+    try:
+        val = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val):
+        return None
+    return max(0.0, min(60.0, val))
+
+
+def configured_launch_delay(default: float = GAME_SETTLE) -> float:
+    """Return the configured WeMod launch delay in seconds, clamped to [0, 60]."""
+    env_raw = os.environ.get("WANDLINUX_LAUNCH_DELAY")
+    if env_raw is not None and env_raw.strip():
+        parsed = _parse_delay(env_raw.strip())
+        if parsed is not None:
+            return parsed
+    cfg = config_path()
+    if cfg.is_file():
+        try:
+            data = json.loads(cfg.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, json.JSONDecodeError):
+            data = None
+        if isinstance(data, dict):
+            parsed = _parse_delay(data.get("launch_delay"))
+            if parsed is not None:
+                return parsed
+    return default
+
 # Processes shipped next to WeMod.exe that belong to the same app instance.
 WEMOD_BINARIES = ("wemod.exe", "wemodauxiliaryservice.exe", "wand.exe")
 
 _INSTALLDIR_RE = re.compile(r'"installdir"\s+"((?:[^"\\]|\\.)*)"')
+_EXE_END_RE = re.compile(r'\.exe(?=$|[\s"])', re.IGNORECASE)
+_EXE_NAME_RE = re.compile(r'([^/\\\s"]+\.exe)(?=$|[\s"])', re.IGNORECASE)
 
 
 def _norm(text: str) -> str:
@@ -99,6 +142,8 @@ def _matching(procs: list[tuple[int, tuple[str, ...]]], marker: str) -> list[int
     Only ``argv[0]`` counts. Steam's ``reaper``, the pressure-vessel helpers and
     ``steam.exe`` all carry the game path in their command line and outlive the
     game, so a substring match over the whole cmdline never sees the game exit.
+    Wine often packs the entire Windows command line (exe + args) into a single
+    ``argv[0]`` token, so match up to the first ``.exe`` boundary.
     """
     needle = _norm(marker)
     pids = []
@@ -106,9 +151,13 @@ def _matching(procs: list[tuple[int, tuple[str, ...]]], marker: str) -> list[int
         if not argv:
             continue
         argv0 = _norm(argv[0])
-        if needle not in argv0 or not argv0.endswith(".exe"):
+        m = _EXE_END_RE.search(argv0)
+        if not m:
             continue
-        name = argv0.rsplit("/", 1)[-1]
+        exe_path = argv0[: m.end()].lstrip('"')
+        if needle not in exe_path:
+            continue
+        name = exe_path.rsplit("/", 1)[-1]
         if name == "steam.exe" or name.startswith("unitycrashhandler"):
             continue
         pids.append(pid)
@@ -133,7 +182,11 @@ def wemod_pids(
             continue  # a watcher's own --wemod-exe argument is not a WeMod process
         if dir_marker not in joined:
             continue
-        if any(_norm(tok).rsplit("/", 1)[-1] in names for tok in argv):
+        if any(
+            m.lower() in names
+            for tok in argv
+            for m in _EXE_NAME_RE.findall(_norm(tok))
+        ):
             pids.append(pid)
     return pids
 
@@ -196,6 +249,7 @@ def watch(
     launch_when_game_runs: bool = False,
     game_timeout: float = DEFAULT_GAME_TIMEOUT,
     launcher=None,
+    delay: float | None = None,
 ) -> int:
     """Poll until the game exits, then close WeMod. Returns a process exit code.
 
@@ -219,19 +273,33 @@ def watch(
             if clock() - waited >= game_timeout:
                 return 0  # game never started; nothing to attach to
             sleep(interval)
-        sleep(GAME_SETTLE)
+        settle = (
+            configured_launch_delay()
+            if delay is None
+            else max(0.0, min(60.0, float(delay)))
+        )
+        if settle > 0:
+            sleep(settle)
+        # Proton rewrites the prefix's libraryfolders.vdf on game startup, so
+        # sync all host Steam libraries right before launching WeMod.
+        try:
+            pfx = prefix.find_prefix(appid, steam_root)
+            prefix.sync_library_folders(pfx, steam_root)
+        except prefix.PrefixError:
+            pass
         if launcher is None:
             from . import launch
 
             launcher = launch.launch_wemod
+        print(f"watch: game {appid} detected; launching {wemod_exe}", flush=True)
         try:
             launcher(appid, wemod_exe, [])
         except Exception as e:  # noqa: BLE001 - detached; report and stop
-            print(f"watch: WeMod launch failed: {e}", file=sys.stderr)
+            print(f"watch: WeMod launch failed: {e}", file=sys.stderr, flush=True)
             return 1
     started = clock()
     wemod_seen = False
-    seen_game = False
+    seen_game = launch_when_game_runs
     absent_since: float | None = None
     while True:
         current = procs()
@@ -252,6 +320,13 @@ def watch(
                 kill_pids(wemods, kill)
                 return 0
         sleep(interval)
+
+
+def _watch_log_path(appid: int | str) -> Path:
+    state_home = os.environ.get("XDG_STATE_HOME")
+    base = Path(state_home).expanduser() if state_home else Path.home() / ".local/state"
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(appid))
+    return base / "wandlinux" / f"watch-{safe}.log"
 
 
 def spawn_watcher(
@@ -280,13 +355,24 @@ def spawn_watcher(
         args.append("--launch-when-game-runs")
     if marker:
         args += ["--marker", marker]
-    return subprocess.Popen(
-        args,
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    log_file = None
+    try:
+        log_path = _watch_log_path(appid)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_file = log_path.open("w", encoding="utf-8", errors="replace")
+    except OSError:
+        log_file = None
+    try:
+        return subprocess.Popen(
+            args,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file if log_file is not None else subprocess.DEVNULL,
+            stderr=subprocess.STDOUT if log_file is not None else subprocess.DEVNULL,
+        )
+    finally:
+        if log_file is not None:
+            log_file.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -299,6 +385,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--start-timeout", type=float, default=DEFAULT_START_TIMEOUT)
     p.add_argument("--launch-when-game-runs", action="store_true")
     p.add_argument("--marker", help="game process marker (default: from appmanifest)")
+    p.add_argument("--delay", type=float, default=None)
     a = p.parse_args(argv)
     try:
         return watch(
@@ -310,6 +397,7 @@ def main(argv: list[str] | None = None) -> int:
             a.start_timeout,
             launch_when_game_runs=a.launch_when_game_runs,
             marker=a.marker,
+            delay=a.delay,
         )
     except KeyboardInterrupt:
         return 130

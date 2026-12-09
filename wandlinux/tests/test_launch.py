@@ -8,6 +8,64 @@ from wandlinux import launch
 
 
 class LaunchTests(unittest.TestCase):
+    def test_clean_env_scrubs_overlays_and_isolates_vulkan_layers(self):
+        env = launch.clean_env(
+            {
+                "LSFGVK_CONFIG": "/tmp/conf.toml",
+                "LSFG_PROCESS": "game",
+                "MANGOHUD": "1",
+                "MANGOHUD_CONFIG": "fps",
+                "MANGOHUD_CONFIGFILE": "/tmp/mh.conf",
+                "ENABLE_VKBASALT": "1",
+                "VKBASALT_CONFIG_FILE": "/tmp/vkb.conf",
+                "OBS_VKCAPTURE": "1",
+                "ENABLE_VK_LAYER_CUSTOM_FRAMEGEN_1": "1",
+                "VK_INSTANCE_LAYERS": "VK_LAYER_CUSTOM_foo",
+                "VK_LOADER_LAYERS_ENABLE": "*framegen*",
+                "VK_ADD_IMPLICIT_LAYER_PATH": "/tmp/layers",
+                "DXVK_HUD": "full",
+                "DXVK_FRAME_RATE": "40",
+                "GALLIUM_HUD": "fps",
+                "PROTON_ENABLE_HDR": "1",
+                "LD_PRELOAD": "/tmp/overlay.so",
+                "LD_AUDIT": "/tmp/audit.so",
+                "PATH": "/usr/bin:/home/x/.local/share/Steam/steam-runtime/bin",
+            }
+        )
+        for k in (
+            "LSFGVK_CONFIG",
+            "LSFG_PROCESS",
+            "MANGOHUD",
+            "MANGOHUD_CONFIG",
+            "MANGOHUD_CONFIGFILE",
+            "ENABLE_VKBASALT",
+            "VKBASALT_CONFIG_FILE",
+            "OBS_VKCAPTURE",
+            "ENABLE_VK_LAYER_CUSTOM_FRAMEGEN_1",
+            "VK_INSTANCE_LAYERS",
+            "VK_LOADER_LAYERS_ENABLE",
+            "VK_ADD_IMPLICIT_LAYER_PATH",
+            "DXVK_HUD",
+            "DXVK_FRAME_RATE",
+            "GALLIUM_HUD",
+            "PROTON_ENABLE_HDR",
+            "LD_PRELOAD",
+            "LD_AUDIT",
+        ):
+            self.assertNotIn(k, env)
+        self.assertEqual(env["VK_LOADER_LAYERS_DISABLE"], "~all~")
+        self.assertEqual(env["VK_LOADER_LAYERS_ALLOW"], "VK_LAYER_MESA_device_select")
+        self.assertEqual(env["ENABLE_GAMESCOPE_WSI"], "0")
+        self.assertEqual(env["DISABLE_LSFGVK"], "1")
+        self.assertEqual(env["DISABLE_LSFG"], "1")
+        self.assertEqual(env["PATH"], "/usr/bin")
+
+    def test_clean_env_keep_layers_opt_out(self):
+        env = launch.clean_env({"WANDLINUX_KEEP_LAYERS": "1"})
+        self.assertNotIn("VK_LOADER_LAYERS_DISABLE", env)
+        self.assertNotIn("VK_LOADER_LAYERS_ALLOW", env)
+        self.assertNotIn("ENABLE_GAMESCOPE_WSI", env)
+
     def test_build_command(self):
         cmd = launch.build_command(42, Path("/w/WeMod.exe"), ["--foo"])
         self.assertEqual(

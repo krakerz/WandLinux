@@ -4,6 +4,52 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-09
+
+### Added
+
+- `wandlinux/prefix.py`, `decky-plugin/main.py`, `decky-plugin/src/index.tsx`:
+  automatically initialize the standalone WeMod Proton prefix (via Steam's
+  default `CompatToolMapping["0"]` or fallback Proton), patch `mscorlib.dll`,
+  link shared login, and select the matching compatibility tool when
+  creating/updating the `"WeMod"` non-Steam shortcut.
+- `wandlinux/prefix.py`, `wandlinux/cli.py`, `wandlinux/watch.py`,
+  `decky-plugin/main.py`: sync all host Steam libraries into each prefix's
+  `libraryfolders.vdf` as stable `Z:\...` paths (and after Proton startup in
+  deferred Steam mode) so WeMod sees the full Steam library consistently across
+  prefixes and standalone WeMod.
+- `decky-plugin/src/steam-launch.ts`, `wandlinux/watch.py`, `decky-plugin/main.py`,
+  `decky-plugin/src/index.tsx`: isolate the standalone WeMod Steam shortcut's
+  Vulkan layers (`VK_LOADER_LAYERS_DISABLE=~all~`,
+  `VK_LOADER_LAYERS_ALLOW=VK_LAYER_MESA_device_select`, `ENABLE_GAMESCOPE_WSI=0`,
+  `DISABLE_LSFGVK=1`, `DISABLE_LSFG=1`) and add a configurable launch delay
+  (default 5s, 0–30s slider in the Decky plugin UI, `WANDLINUX_LAUNCH_DELAY` /
+  `--delay` / `config.json`) after game start before launching WeMod.
+
+### Fixed
+
+- `wandlinux/prefix.py`: `proton_display_name()` now returns the internal
+  `compat_tools` key from `compatibilitytool.vdf` (e.g. `proton-cachyos-slr`,
+  `UMU-Proton-10.0-4-proton`) instead of `display_name`
+  (`proton-cachyos-11.0-20261015 (steam linux runtime)`), matching the exact
+  name `protontricks` expects in `PROTON_VERSION`.
+- `wandlinux/cli.py`: `_shared_dir()` resolves bare build names passed via
+  `--dir` (e.g. `--dir wemod-11.6.0` from the GUI) under `$XDG_DATA_HOME/wandlinux/`.
+- `wandlinux/watch.py`: match Wine/Proton single-token `argv[0]` command lines
+  (e.g. `WeMod.exe --no-sandbox`, `Game.exe -arg`) and mark `seen_game = True`
+  after deferred Steam-mode detection so the watcher exits cleanly instead of
+  holding Steam's `reaper` open after the game and WeMod exit.
+- `wandlinux/launch.py`: isolate WeMod's process from all third-party Vulkan
+  layers (`VK_LOADER_LAYERS_DISABLE=~all~`, allowing only
+  `VK_LAYER_MESA_device_select`, opt-out via `WANDLINUX_KEEP_LAYERS=1`) and
+  scrub overlay/frame-gen/HUD/preload env vars (`LSFG*`, `MANGOHUD*`,
+  `VKBASALT*`, `OBS_VKCAPTURE*`, `DXVK_HUD`, `DXVK_FRAME_RATE`, `GALLIUM_HUD`,
+  `VK_INSTANCE_LAYERS`, `LD_PRELOAD`/`LD_AUDIT`, etc.) so unknown performance
+  and frame-gen tools stay on the game and never hook WeMod's Chromium UI.
+- `wandlinux/watch.py`: log deferred Steam-mode WeMod launches to
+  `~/.local/state/wandlinux/watch-<appid>.log` instead of discarding output to
+  `DEVNULL`.
+
 ## [1.0.0] - 2026-12-08
 
 ### Changed
