@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.3] - 2026-12-09
+
+### Fixed
+
+- `wandlinux/userdata.py`, `wandlinux/x11.py`, `wandlinux/cli.py`,
+  `wandlinux/watch.py`: auto-sanitize oversized, negative, malformed, or
+  offscreen saved window `bounds` in `App/init.json` against the active X11
+  root window size before launching WeMod/Wand, preventing clipped or offscreen
+  windows when switching between Desktop Mode and Steam Game Mode (`gamescope`).
+
 ## [1.0.2] - 2026-12-09
 
 ### Fixed

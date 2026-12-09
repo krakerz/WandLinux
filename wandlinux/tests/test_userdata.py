@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -107,3 +108,113 @@ class WandUserdataTests(unittest.TestCase):
             link = roaming / "Wand"
             self.assertTrue(link.is_symlink())
             self.assertEqual(link.resolve().name, "wand-userdata")
+
+
+class SanitizeWindowBoundsTests(unittest.TestCase):
+    def _write_init(self, udir: Path, content: str) -> Path:
+        p = udir / "App" / "init.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_missing_init_json_returns_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            udir = Path(d)
+            self.assertIsNone(userdata.sanitize_window_bounds(udir, screen=(1280, 800)))
+            self.assertFalse((udir / "App" / "init.json").exists())
+
+    def test_corrupt_json_returns_none_and_leaves_file_untouched(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = self._write_init(Path(d), "{not valid json")
+            self.assertIsNone(userdata.sanitize_window_bounds(Path(d), screen=(1280, 800)))
+            self.assertEqual(p.read_text(encoding="utf-8"), "{not valid json")
+
+    def test_valid_bounds_inside_screen_leaves_file_untouched(self):
+        with tempfile.TemporaryDirectory() as d:
+            raw = json.dumps(
+                {
+                    "windows": {
+                        "main": {
+                            "bounds": {"x": 80, "y": 37, "width": 1000, "height": 700},
+                            "isMaximized": False,
+                        }
+                    }
+                }
+            )
+            p = self._write_init(Path(d), raw)
+            self.assertIsNone(userdata.sanitize_window_bounds(Path(d), screen=(1280, 800)))
+            self.assertEqual(p.read_text(encoding="utf-8"), raw)
+
+    def test_oversized_desktop_bounds_clears_bounds_and_preserves_other_keys(self):
+        with tempfile.TemporaryDirectory() as d:
+            data = {
+                "version": 3,
+                "windows": {
+                    "main": {
+                        "bounds": {"x": 80, "y": 37, "width": 1440, "height": 825},
+                        "isMaximized": True,
+                    }
+                },
+            }
+            p = self._write_init(Path(d), json.dumps(data))
+            msg = userdata.sanitize_window_bounds(Path(d), screen=(1280, 800))
+            self.assertIsNotNone(msg)
+            self.assertIn("cleared window bounds", msg)
+            updated = json.loads(p.read_text(encoding="utf-8"))
+            self.assertEqual(updated["version"], 3)
+            self.assertTrue(updated["windows"]["main"]["isMaximized"])
+            self.assertNotIn("bounds", updated["windows"]["main"])
+
+    def test_partially_offscreen_bounds_clears_bounds(self):
+        with tempfile.TemporaryDirectory() as d:
+            data = {
+                "windows": {
+                    "main": {"bounds": {"x": 200, "y": 50, "width": 1200, "height": 700}}
+                }
+            }
+            p = self._write_init(Path(d), json.dumps(data))
+            msg = userdata.sanitize_window_bounds(Path(d), screen=(1280, 800))
+            self.assertIsNotNone(msg)
+            updated = json.loads(p.read_text(encoding="utf-8"))
+            self.assertNotIn("bounds", updated["windows"]["main"])
+
+    def test_negative_coords_with_no_screen_clears_bounds(self):
+        with tempfile.TemporaryDirectory() as d:
+            data = {
+                "windows": {
+                    "main": {"bounds": {"x": -32000, "y": -32000, "width": 160, "height": 31}}
+                }
+            }
+            p = self._write_init(Path(d), json.dumps(data))
+            msg = userdata.sanitize_window_bounds(Path(d), screen=None)
+            self.assertIsNotNone(msg)
+            updated = json.loads(p.read_text(encoding="utf-8"))
+            self.assertNotIn("bounds", updated["windows"]["main"])
+
+    def test_tiny_size_clears_bounds(self):
+        with tempfile.TemporaryDirectory() as d:
+            data = {
+                "windows": {
+                    "main": {"bounds": {"x": 100, "y": 100, "width": 100, "height": 100}}
+                }
+            }
+            p = self._write_init(Path(d), json.dumps(data))
+            msg = userdata.sanitize_window_bounds(Path(d), screen=(1280, 800))
+            self.assertIsNotNone(msg)
+            updated = json.loads(p.read_text(encoding="utf-8"))
+            self.assertNotIn("bounds", updated["windows"]["main"])
+
+    def test_dry_run_does_not_modify_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            raw = json.dumps(
+                {
+                    "windows": {
+                        "main": {"bounds": {"x": 80, "y": 37, "width": 1440, "height": 825}}
+                    }
+                }
+            )
+            p = self._write_init(Path(d), raw)
+            msg = userdata.sanitize_window_bounds(Path(d), screen=(1280, 800), dry_run=True)
+            self.assertIsNotNone(msg)
+            self.assertIn("[dry-run]", msg)
+            self.assertEqual(p.read_text(encoding="utf-8"), raw)

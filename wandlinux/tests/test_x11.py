@@ -297,6 +297,28 @@ class X11Helpers(unittest.TestCase):
         with mock.patch("wandlinux.x11.tag_wemod_windows", side_effect=RuntimeError("boom")):
             self.assertEqual(x11.sync_gamescope_windows(42, [200], display=":1"), (0, 0))
 
+    def test_screen_size_returns_root_dimensions(self):
+        root = FakeWindow(wid=1, width=1280, height=800)
+        fake = FakeX11([root])
+        with mock.patch("wandlinux.x11._load_x11", return_value=fake):
+            self.assertEqual(x11.screen_size(display=":1"), (1280, 800))
+        self.assertEqual(fake.closed, 1)
+
+    def test_screen_size_returns_none_when_unavailable(self):
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertIsNone(x11.screen_size())
+
+        fake = FakeX11([])
+        fake.open_returns = 0
+        with mock.patch("wandlinux.x11._load_x11", return_value=fake):
+            self.assertIsNone(x11.screen_size(display=":1"))
+        self.assertEqual(fake.closed, 0)
+
+        fake_no_root = FakeX11([])
+        with mock.patch("wandlinux.x11._load_x11", return_value=fake_no_root):
+            self.assertIsNone(x11.screen_size(display=":1"))
+        self.assertEqual(fake_no_root.closed, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
