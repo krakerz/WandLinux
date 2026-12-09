@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-09
+
+### Fixed
+
+- `wandlinux/x11.py`, `wandlinux/watch.py`: tag WeMod's mapped X11 windows with
+  `STEAM_GAME=<appid>` via stdlib `ctypes` (`libX11.so.6`) so Steam Game Mode
+  (`gamescope`) always lists WeMod in the STEAM window switcher even with
+  `LD_PRELOAD` scrubbed, and automatically restore any game window stuck in
+  `WM_STATE=3` (`IconicState` / shrunk `160×31` DXVK surface) on mid-game
+  attach or WeMod close.
+
 ## [1.0.1] - 2026-12-09
 
 ### Added

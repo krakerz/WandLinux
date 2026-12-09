@@ -274,6 +274,25 @@ class WatchLoop(unittest.TestCase):
         rc = watch.watch(42, WEMOD_EXE, marker=None, procs=lambda: [], sleep=lambda _s: None)
         self.assertEqual(rc, 2)
 
+    def test_calls_x11_sync_while_wemod_runs_and_on_wemod_exit(self):
+        game = proc(100, GAME_EXE)
+        wemod = proc(200, r"Z:\opt\wemod\WeMod.exe")
+        script = iter([[game, wemod], [game, wemod], [game]])
+        sync_calls = []
+
+        rc = watch.watch(
+            42,
+            WEMOD_EXE,
+            marker="steamapps/common/dave the diver",
+            procs=lambda: next(script),
+            kill=mock.Mock(),
+            sleep=lambda _s: None,
+            clock=lambda: 0.0,
+            x11_sync=lambda appid, pids: sync_calls.append((appid, list(pids))),
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(sync_calls, [(42, [200]), (42, [200]), (42, [])])
+
 
 class SpawnWatcher(unittest.TestCase):
     def test_skips_when_already_running(self):
