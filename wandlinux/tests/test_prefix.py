@@ -361,10 +361,13 @@ class ProtonResolutionTests(unittest.TestCase):
             msg = prefix.sync_library_folders(pfx, steam_root=root, dry_run=False)
             self.assertEqual(msg, "synced 3 libraries")
             text = vdf.read_text()
-            self.assertIn(f'"0"\n\t{{\n\t\t"path"\t\t"Z:{str(root).replace("/", "\\\\")}"', text)
-            self.assertIn(f'"1"\n\t{{\n\t\t"path"\t\t"Z:{str(root).replace("/", "\\\\")}"', text)
-            self.assertIn(f'"2"\n\t{{\n\t\t"path"\t\t"Z:{str(lib2).replace("/", "\\\\")}"', text)
-            self.assertIn(f'"3"\n\t{{\n\t\t"path"\t\t"Z:{str(lib3).replace("/", "\\\\")}"', text)
+            win_root = str(root).replace("/", "\\\\")
+            win_lib2 = str(lib2).replace("/", "\\\\")
+            win_lib3 = str(lib3).replace("/", "\\\\")
+            self.assertIn(f'"0"\n\t{{\n\t\t"path"\t\t"Z:{win_root}"', text)
+            self.assertIn(f'"1"\n\t{{\n\t\t"path"\t\t"Z:{win_root}"', text)
+            self.assertIn(f'"2"\n\t{{\n\t\t"path"\t\t"Z:{win_lib2}"', text)
+            self.assertIn(f'"3"\n\t{{\n\t\t"path"\t\t"Z:{win_lib3}"', text)
             self.assertNotIn('"S:\\\\"', text)
 
     def test_sync_library_folders_uses_s_drive_for_mapped_library(self):
@@ -387,9 +390,11 @@ class ProtonResolutionTests(unittest.TestCase):
             self.assertEqual(msg, "synced 3 libraries")
             vdf = pfx / "drive_c/Program Files (x86)/Steam/steamapps/libraryfolders.vdf"
             text = vdf.read_text()
+            win_lib2 = str(lib2).replace("/", "\\\\")
+            win_lib3 = str(lib3).replace("/", "\\\\")
             self.assertIn('"2"\n\t{\n\t\t"path"\t\t"S:\\\\"', text)
-            self.assertNotIn(f'Z:{str(lib2).replace("/", "\\\\")}', text)
-            self.assertIn(f'"3"\n\t{{\n\t\t"path"\t\t"Z:{str(lib3).replace("/", "\\\\")}"', text)
+            self.assertNotIn(f"Z:{win_lib2}", text)
+            self.assertIn(f'"3"\n\t{{\n\t\t"path"\t\t"Z:{win_lib3}"', text)
 
     def test_sync_library_folders_preserves_unlisted_s_drive(self):
         with tempfile.TemporaryDirectory() as t:
