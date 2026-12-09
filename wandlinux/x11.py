@@ -334,3 +334,22 @@ def sync_gamescope_windows(
         return (tagged, restored)
     except Exception:  # noqa: BLE001 - watchdog must never crash on X11 errors
         return (0, 0)
+
+
+def screen_size(display: str | None = None) -> tuple[int, int] | None:
+    """Return ``(width, height)`` of the default X11 root window, or None."""
+    opened = _open_display(display)
+    if opened is None:
+        return None
+    lib, disp = opened
+    prev_handler = lib.XSetErrorHandler(_IGNORE_XERROR)
+    try:
+        root = lib.XDefaultRootWindow(disp)
+        attrs = XWindowAttributes()
+        status = lib.XGetWindowAttributes(disp, root, ctypes.byref(attrs))
+        if status and attrs.width > 0 and attrs.height > 0:
+            return (int(attrs.width), int(attrs.height))
+        return None
+    finally:
+        lib.XSetErrorHandler(prev_handler)
+        lib.XCloseDisplay(disp)

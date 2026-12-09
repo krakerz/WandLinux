@@ -288,6 +288,17 @@ def watch(
             prefix.sync_library_folders(pfx, steam_root)
         except prefix.PrefixError:
             pass
+        if procs is processes:
+            from . import extract, userdata, x11
+
+            app_dir = (
+                "Wand" if extract.detect_flavor(Path(wemod_exe).parent) == "wand" else "WeMod"
+            )
+            bounds_msg = userdata.sanitize_window_bounds(
+                userdata.shared_userdata_dir(app_dir), screen=x11.screen_size()
+            )
+            if bounds_msg:
+                print(f"watch: {bounds_msg}", flush=True)
         if launcher is None:
             from . import launch
 

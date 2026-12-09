@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, extract, launch, patch, prefix, userdata, watch
+from . import __version__, extract, launch, patch, prefix, userdata, watch, x11
 
 
 def _split_dashdash(argv: list[str]) -> tuple[list[str], list[str]]:
@@ -144,6 +144,14 @@ def _prepare(
         say("[3/4] shared login: disabled")
     else:
         say("[3/4] shared login: " + userdata.link_userdata(pfx, dry_run=dry, app_dir=app_dir))
+    udir = (
+        userdata.roaming_dirs(pfx)[0] / app_dir
+        if args.no_shared_login
+        else userdata.shared_userdata_dir(app_dir)
+    )
+    bounds_msg = userdata.sanitize_window_bounds(udir, screen=x11.screen_size(), dry_run=dry)
+    if bounds_msg:
+        say("  window bounds: " + bounds_msg)
     if not defer:
         sync_msg = prefix.sync_library_folders(
             pfx, getattr(args, "steam_root", None), dry_run=dry
