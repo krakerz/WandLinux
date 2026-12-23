@@ -193,6 +193,20 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
             find_mock.assert_not_called()
             self.assertEqual(resolved, custom_pfx.resolve())
 
+    def test_user_env_drops_decky_bundled_library_path(self):
+        with mock.patch.dict("os.environ", {"LD_LIBRARY_PATH": "/tmp/_MEIabc"}):
+            sys_env = decky_main._user_env(Path("/home/deck"), 1000)
+        self.assertNotIn("LD_LIBRARY_PATH", sys_env)
+
+    def test_user_env_restores_original_library_path(self):
+        with mock.patch.dict(
+            "os.environ",
+            {"LD_LIBRARY_PATH": "/tmp/_MEIabc", "LD_LIBRARY_PATH_ORIG": "/opt/lib"},
+        ):
+            sys_env = decky_main._user_env(Path("/home/deck"), 1000)
+        self.assertEqual(sys_env["LD_LIBRARY_PATH"], "/opt/lib")
+        self.assertNotIn("LD_LIBRARY_PATH_ORIG", sys_env)
+
     def test_init_proton_prefix_passes_compat_env_via_as_user_cmd(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

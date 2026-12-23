@@ -191,6 +191,14 @@ def _as_user_cmd(user: str, uid: int, cmd: list[str], env: dict[str, str]) -> li
 def _user_env(user_home: Path, uid: int) -> dict[str, str]:
     """Environment dict pointing HOME/XDG/display vars at the real user session."""
     env = os.environ.copy()
+    # Decky Loader is a PyInstaller binary: its LD_LIBRARY_PATH points at bundled
+    # libraries. Host programs must not load those (a system python3 of the same
+    # minor version picks up the bundled libpython and dies on startup).
+    # PyInstaller keeps the pre-launch value, if any, in LD_LIBRARY_PATH_ORIG.
+    env.pop("LD_LIBRARY_PATH", None)
+    orig_lib_path = env.pop("LD_LIBRARY_PATH_ORIG", None)
+    if orig_lib_path:
+        env["LD_LIBRARY_PATH"] = orig_lib_path
     env["HOME"] = str(user_home)
     env.setdefault("XDG_DATA_HOME", str(user_home / ".local/share"))
     env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
