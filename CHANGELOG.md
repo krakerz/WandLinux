@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.4] - 2026-12-24
+
+### Fixed
+
+- `decky-plugin/main.py`: stop passing Decky Loader's bundled `LD_LIBRARY_PATH`
+  to Proton, `wandlinux` and other host programs. On systems whose Python
+  matches Decky's bundled version (seen on Bazzite), `python3` crashed with
+  `No module named 'encodings'` and the plugin reported "Failed to initialize
+  standalone prefix".
+
 ## [1.0.3] - 2026-12-09
 
 ### Fixed
