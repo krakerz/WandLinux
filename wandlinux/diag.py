@@ -65,11 +65,16 @@ _ALLOWLIST_ENV = (
     "SteamGameId",
     "STEAM_COMPAT_APP_ID",
     "STEAM_COMPAT_DATA_PATH",
+    "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+    "STEAM_COMPAT_MOUNTS",
     "PROTON_VERSION",
     "PROTONPATH",
     "PROTON_VERB",
     "GAMEID",
     "WINEPREFIX",
+    "WINEFSYNC",
+    "WINEESYNC",
+    "WINENTSYNC",
     "WINEDLLOVERRIDES",
     "VK_LOADER_LAYERS_DISABLE",
     "VK_LOADER_LAYERS_ALLOW",
@@ -331,11 +336,21 @@ def _collect_wineservers(
     return out
 
 
-def _launcher_mode(pt_path: str | None, pt_is_fp: bool, fp_installed: bool, umu_path: str | None) -> str:
+def _launcher_mode(
+    pt_path: str | None,
+    pt_is_fp: bool,
+    fp_installed: bool,
+    umu_path: str | None,
+    slr_entry: str | None = None,
+) -> str:
     if pt_path and not pt_is_fp:
         return "native-protontricks"
     if pt_is_fp or fp_installed:
+        if slr_entry:
+            return "slr-bypass-flatpak"
         return "umu-bypass-flatpak" if umu_path else "flatpak-protontricks"
+    if slr_entry:
+        return "slr-bypass-flatpak"
     return "umu-only" if umu_path else "missing"
 
 
@@ -406,8 +421,10 @@ def collect_summary(
         cfg_out = {}
 
     running_out: list[dict[str, Any]] = []
+    running_targets_raw: list[Any] = []
     try:
-        for t in targets.running_targets(steam_root=steam_root):
+        running_targets_raw = list(targets.running_targets(steam_root=steam_root))
+        for t in running_targets_raw:
             running_out.append(
                 {
                     "kind": t.kind,
@@ -420,6 +437,39 @@ def collect_summary(
             )
     except OSError:
         running_out = []
+        running_targets_raw = []
+
+    slr_entry: str | None = None
+    if (pt_is_fp or fp_installed or not pt_path) and steam_root is not None:
+        try:
+            focus_id = str(appid) if appid else None
+            focus_pfx: Path | None = None
+            if focus_id:
+                for t in running_targets_raw:
+                    if t.kind == "steam" and str(t.appid) == focus_id:
+                        focus_pfx = t.prefix
+                        break
+                if focus_pfx is None:
+                    try:
+                        focus_pfx = prefix.find_prefix(focus_id, steam_root=steam_root)
+                    except prefix.PrefixError:
+                        focus_pfx = None
+            else:
+                for t in running_targets_raw:
+                    if t.kind == "steam" and t.appid:
+                        focus_id = str(t.appid)
+                        focus_pfx = t.prefix
+                        break
+            if focus_id or focus_pfx is not None:
+                proton_dir = prefix.resolve_proton(
+                    appid=focus_id, wine_prefix=focus_pfx, steam_root=steam_root
+                )
+                if proton_dir is not None:
+                    entry = prefix.find_proton_runtime(proton_dir, steam_root=steam_root)
+                    if entry is not None:
+                        slr_entry = str(entry)
+        except Exception:  # noqa: BLE001 - diagnostics must never fail
+            slr_entry = None
 
     raw: dict[str, Any] = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -453,7 +503,8 @@ def collect_summary(
             "flatpak_permissions": fp_perms,
         },
         "umu_run": umu_path,
-        "launcher_mode": _launcher_mode(pt_path, pt_is_fp, fp_installed, umu_path),
+        "steam_runtime": slr_entry,
+        "launcher_mode": _launcher_mode(pt_path, pt_is_fp, fp_installed, umu_path, slr_entry),
         "wine_sockets": _list_wine_sockets(uid),
         "wineservers": {
             "count": len(wineservers),
@@ -513,6 +564,7 @@ def _format_summary_text(summary: dict[str, Any]) -> str:
         f"flatpak_installed={pt.get('flatpak_installed')})"
     )
     lines.append(f"umu-run: {summary.get('umu_run') or 'missing'}")
+    lines.append(f"Steam runtime: {summary.get('steam_runtime') or 'none'}")
     lines.append(f"Launcher mode: {summary.get('launcher_mode') or 'unknown'}")
     ws_info = summary.get("wineservers") or {}
     ws_suffix = " (DUPLICATE WINESERVER!)" if ws_info.get("duplicate_warning") else ""

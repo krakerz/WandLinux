@@ -535,3 +535,182 @@ class FlatpakLaunchTests(unittest.TestCase):
                     ),
                     (pfx.parent, proton, "umu-204360"),
                 )
+
+    def test_build_slr_command_dedups_no_sandbox(self):
+        entry = Path("/steam/SteamLinuxRuntime_4/_v2-entry-point")
+        proton = Path("/steam/Proton 11.0")
+        exe = Path("/opt/wandlinux/WeMod.exe")
+        self.assertEqual(
+            launch.build_slr_command(entry, proton, exe, ["--foo"]),
+            [
+                str(entry),
+                "--verb=run",
+                "--",
+                str(proton / "proton"),
+                "runinprefix",
+                str(exe),
+                "--foo",
+                "--no-sandbox",
+            ],
+        )
+        self.assertEqual(
+            launch.build_slr_command(entry, proton, exe, ["--no-sandbox", "--bar"]),
+            [
+                str(entry),
+                "--verb=run",
+                "--",
+                str(proton / "proton"),
+                "runinprefix",
+                str(exe),
+                "--no-sandbox",
+                "--bar",
+            ],
+        )
+
+    def test_slr_env_scrubs_and_mirrors_sync_flags(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            wand_dir = root / "wandlinux/wand-12"
+            wand_dir.mkdir(parents=True)
+            exe = wand_dir / "Wand.exe"
+            exe.write_bytes(b"MZ")
+            proton = root / "steam/steamapps/common/Proton 11.0"
+            proton.mkdir(parents=True)
+            compat_dir = root / "steam/steamapps/compatdata/204360"
+            pfx = compat_dir / "pfx"
+            pfx.mkdir(parents=True)
+            existing_xa = root / "xauth"
+            existing_xa.write_text("cookie")
+            missing_xa = root / "missing-xauth"
+            proc_root = root / "proc"
+            pdir = proc_root / "1234"
+            pdir.mkdir(parents=True)
+            (pdir / "cmdline").write_bytes(b"/steam/Proton/files/bin/wineserver\0-p\0")
+            (pdir / "environ").write_bytes(
+                f"WINEPREFIX={pfx}\0WINEFSYNC=0\0WINEESYNC=0\0".encode()
+            )
+            base_env = {
+                "WINEPREFIX": "/old/pfx",
+                "UMU_ID": "umu-204360",
+                "XAUTHORITY": str(missing_xa),
+                "STEAM_COMPAT_MOUNTS": "/already/mounted",
+            }
+            env = launch.slr_env(
+                compat_dir,
+                proton,
+                exe,
+                204360,
+                root / "steam",
+                env=base_env,
+                proc_root=proc_root,
+            )
+            self.assertNotIn("WINEPREFIX", env)
+            self.assertNotIn("UMU_ID", env)
+            self.assertNotIn("XAUTHORITY", env)
+            self.assertEqual(env["STEAM_COMPAT_DATA_PATH"], str(compat_dir))
+            self.assertEqual(env["STEAM_COMPAT_CLIENT_INSTALL_PATH"], str(root / "steam"))
+            self.assertEqual(env["STEAM_COMPAT_APP_ID"], "204360")
+            self.assertEqual(env["SteamAppId"], "204360")
+            self.assertEqual(env["SteamGameId"], "204360")
+            self.assertEqual(env["WINEDLLOVERRIDES"], launch.WAND_DLL_OVERRIDES)
+            self.assertEqual(env["PROTON_NO_FSYNC"], "1")
+            self.assertEqual(env["PROTON_NO_ESYNC"], "1")
+            self.assertNotIn("PROTON_NO_NTSYNC", env)
+            mounts = env["STEAM_COMPAT_MOUNTS"].split(":")
+            self.assertEqual(mounts[0], "/already/mounted")
+            self.assertIn(str(wand_dir.resolve()), mounts)
+            self.assertIn(str(proton.resolve()), mounts)
+
+            # Existing XAUTHORITY is preserved
+            env_keep = launch.slr_env(
+                compat_dir,
+                proton,
+                exe,
+                204360,
+                root / "steam",
+                env={"XAUTHORITY": str(existing_xa), "PROTON_NO_FSYNC": "0"},
+                proc_root=proc_root,
+            )
+            self.assertEqual(env_keep["XAUTHORITY"], str(existing_xa))
+            # Explicit user env wins over setdefault
+            self.assertEqual(env_keep["PROTON_NO_FSYNC"], "0")
+
+    def test_slr_steam_target_and_launch_priority(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            steam_root = root / "Steam"
+            proton = steam_root / "steamapps/common/Proton 11.0"
+            proton.mkdir(parents=True)
+            (proton / "proton").write_text("#!/usr/bin/env python3\n")
+            (proton / "toolmanifest.vdf").write_text(
+                '"manifest" { "require_tool_appid" "4183110" }'
+            )
+            rt = steam_root / "steamapps/common/SteamLinuxRuntime_4"
+            rt.mkdir(parents=True)
+            entry = rt / "_v2-entry-point"
+            entry.write_text("#!/bin/sh\n")
+            (steam_root / "steamapps/appmanifest_4183110.acf").write_text(
+                '"AppState" { "installdir" "SteamLinuxRuntime_4" }'
+            )
+            pfx = steam_root / "steamapps/compatdata/204360/pfx"
+            pfx.mkdir(parents=True)
+            (pfx.parent / "version").write_text("11.0")
+            exe = root / "wandlinux/wemod-11/WeMod.exe"
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"MZ")
+
+            # Native protontricks never uses SLR
+            self.assertIsNone(
+                launch.slr_steam_target(
+                    204360, pfx, proton, ["protontricks-launch"], steam_root=steam_root
+                )
+            )
+            fp_launcher = [
+                "flatpak",
+                "run",
+                "--command=protontricks-launch",
+                launch.PROTONTRICKS_FLATPAK_ID,
+            ]
+            self.assertEqual(
+                launch.slr_steam_target(
+                    204360, pfx, proton, fp_launcher, steam_root=steam_root
+                ),
+                (entry, pfx.parent, proton, steam_root),
+            )
+
+            # SLR wins over umu-run when Flatpak protontricks is detected
+            def fake_which(name: str):
+                if name == "protontricks-launch":
+                    return None
+                if name == "flatpak":
+                    return "/usr/bin/flatpak"
+                if name == "umu-run":
+                    return "/usr/bin/umu-run"
+                return None
+
+            fake_proc = mock.Mock()
+            with mock.patch("wandlinux.launch.shutil.which", side_effect=fake_which), \
+                 mock.patch("wandlinux.launch.has_flatpak_protontricks", return_value=True), \
+                 mock.patch("wandlinux.launch.prefix.find_prefix", return_value=pfx), \
+                 mock.patch("wandlinux.launch._spawn", return_value=fake_proc) as spawn_mock:
+                got = launch.launch_wemod(
+                    204360, exe, ["--foo"], proton=proton, steam_root=steam_root
+                )
+            self.assertIs(got, fake_proc)
+            cmd, env, _grace = spawn_mock.call_args.args
+            self.assertEqual(
+                cmd,
+                [
+                    str(entry),
+                    "--verb=run",
+                    "--",
+                    str(proton / "proton"),
+                    "runinprefix",
+                    str(exe),
+                    "--foo",
+                    "--no-sandbox",
+                ],
+            )
+            self.assertEqual(env["STEAM_COMPAT_DATA_PATH"], str(pfx.parent))
+            self.assertEqual(env["STEAM_COMPAT_CLIENT_INSTALL_PATH"], str(steam_root))
+            self.assertNotIn("WINEPREFIX", env)

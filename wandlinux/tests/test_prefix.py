@@ -436,3 +436,35 @@ class ProtonResolutionTests(unittest.TestCase):
                 flatpak,
             ],
         )
+
+    def test_find_proton_runtime_across_libraries_and_missing(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "Steam"
+            lib2 = Path(t) / "SteamLibrary2"
+            (root / "steamapps").mkdir(parents=True)
+            proton = root / "steamapps/common/Proton 11.0"
+            proton.mkdir(parents=True)
+            (proton / "toolmanifest.vdf").write_text(
+                '"manifest"\n{\n  "version" "2"\n  "require_tool_appid" "4183110"\n}\n'
+            )
+            (root / "steamapps/libraryfolders.vdf").write_text(
+                f'"libraryfolders" {{ "0" {{ "path" "{root}" }} "1" {{ "path" "{lib2}" }} }}'
+            )
+            rt_dir = lib2 / "steamapps/common/SteamLinuxRuntime_4"
+            rt_dir.mkdir(parents=True)
+            entry = rt_dir / "_v2-entry-point"
+            entry.write_text("#!/bin/sh\n")
+            (lib2 / "steamapps/appmanifest_4183110.acf").write_text(
+                '"AppState"\n{\n  "installdir" "SteamLinuxRuntime_4"\n}\n'
+            )
+            self.assertEqual(
+                prefix.find_proton_runtime(proton, steam_root=root), entry
+            )
+
+            # Missing entry point file returns None
+            entry.unlink()
+            self.assertIsNone(prefix.find_proton_runtime(proton, steam_root=root))
+
+            # Missing toolmanifest.vdf returns None
+            (proton / "toolmanifest.vdf").unlink()
+            self.assertIsNone(prefix.find_proton_runtime(proton, steam_root=root))
