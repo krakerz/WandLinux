@@ -580,3 +580,49 @@ class StopExisting(unittest.TestCase):
         )
         self.assertEqual(rc, 0)
         self.assertEqual(events, ["kill:150", "launch:42"])
+
+    def test_spawn_watcher_rotates_existing_log(self):
+        import io
+
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.dict("os.environ", {"XDG_STATE_HOME": d}, clear=False), \
+             mock.patch.object(watch, "watcher_running", return_value=False), \
+             mock.patch.object(watch.subprocess, "Popen", return_value=mock.Mock()):
+            log_path = watch._watch_log_path(274190)
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text("previous crashed run\n", encoding="utf-8")
+            watch.spawn_watcher(274190, "/opt/wemod/WeMod.exe")
+            prev_path = log_path.with_name("watch-274190.prev.log")
+            self.assertTrue(prev_path.is_file())
+            self.assertEqual(prev_path.read_text(encoding="utf-8"), "previous crashed run\n")
+            self.assertTrue(log_path.is_file())
+            self.assertEqual(log_path.read_text(encoding="utf-8"), "")
+
+    def test_watch_emits_timestamped_lifecycle_lines(self):
+        import contextlib
+        import io
+        import re
+
+        game = proc(100, GAME_EXE)
+        wemod = proc(200, r"Z:\opt\wemod\WeMod.exe")
+        script = iter([[game], [game], [game, wemod], []])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = watch.watch(
+                42,
+                WEMOD_EXE,
+                marker="steamapps/common/dave the diver",
+                interval=3.0,
+                procs=lambda: next(script),
+                kill=mock.Mock(),
+                sleep=lambda _s: None,
+                clock=lambda: 0.0,
+                launch_when_game_runs=True,
+                launcher=lambda *a: None,
+                delay=0.0,
+            )
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        self.assertRegex(out, re.compile(r"\[\d{2}:\d{2}:\d{2}\] watch: game 42 detected;"))
+        self.assertRegex(out, re.compile(r"\[\d{2}:\d{2}:\d{2}\] watch: WeMod detected"))
+        self.assertRegex(out, re.compile(r"\[\d{2}:\d{2}:\d{2}\] watch: WeMod exited; watcher exiting"))

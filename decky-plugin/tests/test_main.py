@@ -416,6 +416,26 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res["stdout"], full_log.strip())
             self.assertEqual(Path(res["log"]).read_text(), full_log)
 
+    async def test_attach_game_rotates_previous_log(self):
+        def fake_run(cmd, **kwargs):
+            kwargs["stdout"].write("new run\n")
+            return mock.Mock(returncode=0)
+
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            log_dir = home / ".local/state/wandlinux"
+            log_dir.mkdir(parents=True)
+            log_path = log_dir / "decky-attach.log"
+            log_path.write_text("old crashed run\n", encoding="utf-8")
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main, "_find_wandlinux_bin", return_value="/usr/bin/wandlinux"), \
+                 mock.patch.object(decky_main, "_running_game_display", return_value=":1"), \
+                 mock.patch.object(decky_main.subprocess, "run", side_effect=fake_run):
+                res = await decky_main.Plugin().attach_game(appid="42")
+            self.assertTrue(res["ok"])
+            self.assertEqual((log_dir / "decky-attach.prev.log").read_text(), "old crashed run\n")
+            self.assertEqual(log_path.read_text(), "new run\n")
+
     async def test_set_check_updates_persists_setting(self):
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)

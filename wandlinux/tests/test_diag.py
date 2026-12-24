@@ -386,5 +386,239 @@ class TestCollectX11Windows(unittest.TestCase):
                 self.assertNotIn(str(home), content)
 
 
+class TestV124Diagnostics(unittest.TestCase):
+    def test_collect_logs_with_meta_and_default_limit_20(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / "home" / "gamer"
+            sdir = home / ".local/state/wandlinux"
+            sdir.mkdir(parents=True)
+            for i in range(25):
+                p = sdir / f"app-{i:02d}.log"
+                p.write_text(f"line {i}\n", encoding="utf-8")
+                os.utime(p, (2000 + i, 2000 + i))
+            with mock.patch.object(
+                diag, "_resolve_identity", return_value=("gamer", home, 1000)
+            ):
+                logs, meta = diag.collect_logs_with_meta(state_dir=sdir, home_dir=home)
+            self.assertEqual(len(logs), 20)
+            self.assertEqual(len(meta), 20)
+            self.assertEqual(meta[0]["name"], "app-24.log")
+            self.assertTrue(meta[0]["mtime_utc"].endswith("Z"))
+            self.assertIn("size", meta[0])
+            self.assertIn("truncated", meta[0])
+
+    def test_collect_processes_captures_via_prefix_env(self):
+        procs = [
+            (500, 1, (r"Z:\Games\SomeGame.exe",)),
+            (501, 1, ("/usr/bin/unrelated",)),
+        ]
+        envs = {
+            500: {
+                "WINEPREFIX": "/home/gamer/.local/share/Steam/steamapps/compatdata/99/pfx",
+                "WINEDEBUG": "-all",
+                "SECRET_VAR": "never-leak",
+            },
+            501: {"FOO": "bar"},
+        }
+        with mock.patch.object(
+            diag, "_resolve_identity", return_value=("gamer", Path("/home/gamer"), 1000)
+        ):
+            out = diag.collect_processes(procs=procs, read_environ=lambda pid: envs[pid])
+        self.assertIn("pid=500 ppid=1", out)
+        self.assertIn("SomeGame.exe", out)
+        self.assertIn("WINEDEBUG=-all", out)
+        self.assertNotIn("pid=501", out)
+        self.assertNotIn("never-leak", out)
+        self.assertNotIn("gamer", out)
+
+    def test_collect_userdata_safe_and_anonymized(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / "home" / "gamer"
+            ud = home / ".local/share/wandlinux/wemod-userdata"
+            (ud / "games/logs/overlay").mkdir(parents=True)
+            (ud / "games/crash").mkdir(parents=True)
+            (ud / "weobs").mkdir(parents=True)
+            (ud / "App/trainers").mkdir(parents=True)
+            (ud / "Crashpad/reports").mkdir(parents=True)
+            (ud / "Network").mkdir(parents=True)
+
+            (ud / "games/logs/overlay/ov.log").write_text(
+                f"path={home} token=tok_ov\n", encoding="utf-8"
+            )
+            (ud / "games/crash/crash.dmp").write_bytes(b"\x00\x01BINARY_DUMP")
+            (ud / "games/crash/crash.txt").write_text("oops gamer\n", encoding="utf-8")
+            (ud / "weobs/weobs.log").write_text("weobs ok\n", encoding="utf-8")
+            (ud / "App/init.json").write_text(
+                '{"version": "11.6.0", "token": "secret_init"}', encoding="utf-8"
+            )
+            (ud / "App/trainers/trainer1.dat").write_bytes(b"abc")
+            (ud / "Crashpad/reports/r1.dmp").write_bytes(b"dumpdata")
+            # Sensitive files that must never be collected
+            (ud / "Preferences").write_text("prefs_secret", encoding="utf-8")
+            (ud / "Local State").write_text("ls_secret", encoding="utf-8")
+            (ud / "Network/Cookies").write_text("cookie_secret", encoding="utf-8")
+
+            with mock.patch.object(
+                diag, "_resolve_identity", return_value=("gamer", home, 1000)
+            ):
+                meta, files = diag.collect_userdata(home_dir=home)
+
+            self.assertIn("wemod-userdata", meta)
+            self.assertEqual(meta["wemod-userdata"]["crashpad_count"], 1)
+            self.assertEqual(meta["wemod-userdata"]["trainer_count"], 1)
+            self.assertEqual(len(meta["wemod-userdata"]["crash_files"]), 2)
+
+            self.assertIn("wemod-logs/weobs/weobs.log", files)
+            self.assertIn("wemod-logs/games/logs/overlay/ov.log", files)
+            self.assertIn("wemod-logs/games/crash/crash.txt", files)
+            self.assertIn("wemod-logs/App/init.json", files)
+            self.assertNotIn("wemod-logs/games/crash/crash.dmp", files)
+            for key, body in files.items():
+                self.assertNotIn("gamer", body, key)
+                self.assertNotIn("tok_ov", body, key)
+                self.assertNotIn("secret_init", body, key)
+                self.assertNotIn("prefs_secret", body, key)
+                self.assertNotIn("cookie_secret", body, key)
+
+    def test_collect_prefix_health_compat_mapping_and_temp(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / "home" / "gamer"
+            steam_root = home / ".local/share/Steam"
+            (steam_root / "config").mkdir(parents=True)
+            (steam_root / "config/config.vdf").write_text(
+                '"InstallConfigStore" { "Software" { "Valve" { "Steam" { '
+                '"Accounts" { "secretuser" { "SteamID" "7656119" } } '
+                '"CompatToolMapping" { '
+                '"0" { "name" "proton_experimental" "config" "" } '
+                '"274190" { "name" "GE-Proton10-1" "config" "" } '
+                '} } } } }\n',
+                encoding="utf-8",
+            )
+            (steam_root / "steamapps").mkdir(parents=True)
+            (steam_root / "steamapps/appmanifest_274190.acf").write_text(
+                '"AppState" { "name" "Broforce" "installdir" "Broforce" "buildid" "1234" "StateFlags" "4" }\n',
+                encoding="utf-8",
+            )
+            proton = steam_root / "steamapps/common/Proton 11.0"
+            proton.mkdir(parents=True)
+            (proton / "version").write_text("1700000000 proton-11.0\n", encoding="utf-8")
+            (proton / "toolmanifest.vdf").write_text('"require_tool_appid" "4183110"\n', encoding="utf-8")
+
+            pfx = steam_root / "steamapps/compatdata/274190/pfx"
+            (pfx / "dosdevices").mkdir(parents=True)
+            (pfx / "dosdevices/c:").symlink_to("../drive_c")
+            roaming = pfx / "drive_c/users/steamuser/AppData/Roaming"
+            roaming.mkdir(parents=True)
+            (roaming / "WeMod").symlink_to(home / ".local/share/wandlinux/wemod-userdata")
+            (pfx / "drive_c/windows/Microsoft.NET/Framework64/v4.0.30319").mkdir(parents=True)
+            temp_dir = pfx / "drive_c/users/steamuser/AppData/Local/Temp"
+            temp_dir.mkdir(parents=True)
+            (temp_dir / "wemod-install.log").write_text(f"hello {home}\n", encoding="utf-8")
+            (temp_dir / "unrelated.log").write_text("ignored body\n", encoding="utf-8")
+
+            with mock.patch.object(
+                diag, "_resolve_identity", return_value=("gamer", home, 1000)
+            ):
+                txt, syms = diag.collect_prefix_health(
+                    "274190",
+                    steam_root=steam_root,
+                    focus_pfx=pfx,
+                    focus_proton=proton,
+                    home_dir=home,
+                    steam_runtime=str(steam_root / "slr/_v2-entry-point"),
+                )
+            self.assertIn("274190: GE-Proton10-1", txt)
+            self.assertIn("0: proton_experimental", txt)
+            self.assertNotIn("7656119", txt)
+            self.assertNotIn("secretuser", txt)
+            self.assertIn("name: Broforce", txt)
+            self.assertIn("c: -> ../drive_c", txt)
+            self.assertIn("v4.0.30319", txt)
+            self.assertIn("Temp tail: wemod-install.log", txt)
+            self.assertNotIn("ignored body", txt)
+            self.assertNotIn("gamer", txt)
+            self.assertTrue(syms["WeMod"]["is_symlink"])
+            self.assertTrue(syms["WeMod"]["broken"])
+
+    def test_collect_crash_info_and_system_health_mocked(self):
+        def fake_run(cmd, **_kwargs):
+            if cmd[0] == "coredumpctl":
+                return mock.Mock(
+                    returncode=0,
+                    stdout=(
+                        "TIME PID UID GID SIG COREFILE EXE\n"
+                        "Mon 100 1000 1000 SIGSEGV present /home/gamer/wine64-preloader\n"
+                        "Mon 101 1000 1000 SIGABRT present /usr/bin/unrelated_app\n"
+                    ),
+                )
+            if cmd[0] == "journalctl" and "--user" in cmd:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=(
+                        "Dec 24 wemod segfault at 0\n"
+                        "Dec 24 unrelated normal log\n"
+                    ),
+                )
+            if cmd[0] == "journalctl" and "-k" in cmd:
+                raise OSError("permission denied")
+            return mock.Mock(returncode=0, stdout="Version: 1.0\n")
+
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / "home" / "gamer"
+            home.mkdir(parents=True)
+            with mock.patch.object(
+                diag, "_resolve_identity", return_value=("gamer", home, 1000)
+            ), mock.patch.object(diag.subprocess, "run", side_effect=fake_run):
+                crash_txt, counts = diag.collect_crash_info(home_dir=home)
+                sys_txt = diag.collect_system_health(home_dir=home)
+
+            self.assertEqual(counts["coredump_hits"], 1)
+            self.assertEqual(counts["user_journal_hits"], 1)
+            self.assertEqual(counts["kernel_journal_hits"], 0)
+            self.assertIn("wine64-preloader", crash_txt)
+            self.assertNotIn("unrelated_app", crash_txt)
+            self.assertIn("unavailable (permission/empty)", crash_txt)
+            self.assertNotIn("gamer", crash_txt)
+            self.assertIn("=== System Health ===", sys_txt)
+            self.assertNotIn("gamer", sys_txt)
+
+    def test_build_bundle_contains_new_members(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / "home" / "gamer"
+            sdir = home / ".local/state/wandlinux"
+            sdir.mkdir(parents=True)
+            (sdir / "decky-attach.log").write_text("attach ok\n", encoding="utf-8")
+            out_path = Path(d) / "bundle.tar.gz"
+            with mock.patch.object(
+                diag, "_resolve_identity", return_value=("gamer", home, 1000)
+            ), mock.patch.object(
+                diag, "collect_x11_windows", return_value="X11 unavailable\n"
+            ), mock.patch.object(
+                diag, "collect_crash_info", return_value=("crash ok\n", {"coredump_hits": 0, "user_journal_hits": 0, "kernel_journal_hits": 0})
+            ), mock.patch.object(
+                diag, "collect_system_health", return_value="sys ok\n"
+            ), mock.patch.object(
+                diag.targets, "running_targets", return_value=[]
+            ), mock.patch.object(
+                diag.launch, "has_flatpak_protontricks", return_value=False
+            ), mock.patch.object(
+                diag.shutil, "which", return_value=None
+            ):
+                diag.build_bundle(out_path, home_dir=home, state_dir=sdir)
+            with tarfile.open(out_path, "r:gz") as tf:
+                names = tf.getnames()
+                for expected in (
+                    "wandlinux-debug/prefix-health.txt",
+                    "wandlinux-debug/system-health.txt",
+                    "wandlinux-debug/crash-info.txt",
+                    "wandlinux-debug/summary.json",
+                    "wandlinux-debug/summary.txt",
+                ):
+                    self.assertIn(expected, names)
+                summary_txt = tf.extractfile("wandlinux-debug/summary.txt").read().decode()
+                self.assertIn("Crash hints:", summary_txt)
+                self.assertIn("Logs (1):", summary_txt)
+
+
 if __name__ == "__main__":
     unittest.main()

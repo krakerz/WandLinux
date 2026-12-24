@@ -833,6 +833,11 @@ class Plugin:
         try:
             _mkdir_as_user(log_dir, user, uid)
             log_path = log_dir / "decky-attach.log"
+            try:
+                if log_path.is_file() and log_path.stat().st_size > 0:
+                    os.replace(log_path, log_dir / "decky-attach.prev.log")
+            except OSError:
+                pass
             with log_path.open("w+", encoding="utf-8", errors="replace") as log_f:
                 if os.geteuid() == 0 and uid != 0:
                     os.fchown(log_f.fileno(), uid, _user_gid(user, uid))

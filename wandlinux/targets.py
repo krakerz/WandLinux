@@ -46,6 +46,23 @@ _HELPERS = frozenset(
 
 _ACF_RE = re.compile(r'"name"\s+"((?:[^"\\]|\\.)*)"')
 _VDF_APPID_RE = re.compile(rb"\x02appid\x00([\x00-\xff]{4})")
+_EXE_TOKEN_RE = re.compile(r'^(.+?\.exe)(?:\s|"|$)', re.IGNORECASE)
+
+
+def _exe_display_name(arg: str) -> str:
+    """Extract exe basename preserving case even when Wine packs args into argv[0]."""
+    name = Path(arg.replace("\\", "/")).name.strip().strip('"')
+    if not name:
+        return ""
+    m = _EXE_TOKEN_RE.match(name)
+    if m:
+        return m.group(1).strip().strip('"')
+    return name.split()[0]
+
+
+def _exe_token(arg: str) -> str:
+    """Extract lowercased exe basename even when Wine packs args into argv[0]."""
+    return _exe_display_name(arg).lower()
 
 
 @dataclass(frozen=True)
@@ -88,7 +105,8 @@ def running_targets(
         argv = tuple(
             part.decode("utf-8", "replace") for part in cmdline.rstrip(b"\0").split(b"\0")
         )
-        bases = [Path(a.replace("\\", "/")).name for a in argv]
+        raw_base = _exe_display_name(argv[0]) if argv else ""
+        bases = [_exe_token(a) for a in argv]
         base = bases[0] if bases else ""
         # Ignore idle protontricks / pressure-vessel launcher daemons that outlive the game.
         if (
@@ -106,11 +124,11 @@ def running_targets(
                 "appid": None,
             },
         )
-        low = base.lower()
+        low = base
         if low.endswith(".exe") and low not in _HELPERS:
-            if base not in group["exes"]:
-                group["exes"].append(base)
-        if any(b.lower() in ("wemod.exe", "wand.exe") for b in bases):
+            if raw_base not in group["exes"]:
+                group["exes"].append(raw_base)
+        if any(b in ("wemod.exe", "wand.exe") for b in bases):
             group["wemod"] = True
         is_steam = "compatdata" in compat and re.search(r"compatdata/(\d+)", compat)
         if is_steam:
