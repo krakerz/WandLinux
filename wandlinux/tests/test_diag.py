@@ -312,6 +312,67 @@ class TestCollectX11Windows(unittest.TestCase):
                 "X11 unavailable: DISPLAY is unset.\n",
             )
 
+    def test_launcher_mode_and_wine_sockets(self):
+        self.assertEqual(diag._launcher_mode("/usr/bin/protontricks-launch", False, False, "/usr/bin/umu-run"), "native-protontricks")
+        self.assertEqual(diag._launcher_mode("/usr/bin/protontricks-launch", True, True, "/usr/bin/umu-run"), "umu-bypass-flatpak")
+        self.assertEqual(diag._launcher_mode("/usr/bin/protontricks-launch", True, True, None), "flatpak-protontricks")
+        self.assertEqual(diag._launcher_mode(None, False, False, "/usr/bin/umu-run"), "umu-only")
+        self.assertEqual(diag._launcher_mode(None, False, False, None), "missing")
+        with tempfile.TemporaryDirectory() as d:
+            wine_dir = Path(d) / ".wine-1000"
+            wine_dir.mkdir()
+            (wine_dir / "server-1-2").mkdir()
+            (wine_dir / "server-1-3").mkdir()
+            (wine_dir / "unrelated").mkdir()
+            self.assertEqual(
+                diag._list_wine_sockets(1000, Path(d)),
+                [".wine-<uid>/server-1-2", ".wine-<uid>/server-1-3"],
+            )
+
+    def test_collect_wineservers_and_duplicate_warning_in_summary(self):
+        procs = [
+            (100, ("/steam/Proton 11.0/files/bin/wineserver",)),
+            (200, ("/steam/Proton 11.0/files/bin/wineserver",)),
+            (300, ("/steam/Proton 11.0/files/bin/wineserver",)),
+            (400, ("/usr/bin/python3", "other")),
+        ]
+        envs = {
+            100: {"SteamAppId": "204360", "WINEPREFIX": "/pfx/204360"},
+            200: {"SteamAppId": "204360", "STEAM_COMPAT_DATA_PATH": "/pfx/204360"},
+            300: {"SteamAppId": "999", "WINEPREFIX": "/pfx/999"},
+        }
+        ws = diag._collect_wineservers(
+            appid="204360", procs=procs, read_environ=lambda pid: envs.get(pid, {})
+        )
+        self.assertEqual([w["pid"] for w in ws], [100, 200])
+        txt = diag._format_summary_text(
+            {
+                "launcher_mode": "umu-bypass-flatpak",
+                "wineservers": {"count": 2, "duplicate_warning": True, "instances": ws},
+                "wine_sockets": [".wine-<uid>/server-1-2"],
+                "steam": {"steam_root": "~/.local/share/Steam", "libraries": ["~/.local/share/Steam"]},
+            }
+        )
+        self.assertIn("Launcher mode: umu-bypass-flatpak", txt)
+        self.assertIn("Wineservers: 2 (DUPLICATE WINESERVER!)", txt)
+        self.assertIn("Steam libraries (1): ~/.local/share/Steam", txt)
+
+    def test_build_bundle_includes_prefix_libraryfolders(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            pfx = home / ".local/share/Steam/steamapps/compatdata/204360/pfx"
+            vdf = pfx / "drive_c/Program Files (x86)/Steam/steamapps/libraryfolders.vdf"
+            vdf.parent.mkdir(parents=True)
+            vdf.write_text(f'"LibraryFolders" {{ "0" {{ "path" "Z:{home}/.local/share/Steam" }} }}\n')
+            out = home / "bundle.tar.gz"
+            with mock.patch("wandlinux.diag.prefix.find_prefix", return_value=pfx):
+                diag.build_bundle(out, appid="204360", home_dir=home, state_dir=home / "state")
+            with tarfile.open(out, "r:gz") as tf:
+                names = tf.getnames()
+                self.assertIn("wandlinux-debug/prefix-libraryfolders.vdf", names)
+                content = tf.extractfile("wandlinux-debug/prefix-libraryfolders.vdf").read().decode()
+                self.assertNotIn(str(home), content)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -172,35 +172,50 @@ def _prepare(
             pfx, getattr(args, "steam_root", None), dry_run=dry
         )
         say("  steam libraries: " + sync_msg)
+    steam_root = getattr(args, "steam_root", None)
+    resolved_proton = None
+    display_umu = umu
     if umu:
         cmd = launch.build_umu_command(exe, extra)
     else:
         launcher = launch.find_protontricks_launch()
-        fp_args = None
-        if launcher and launcher[0] == "flatpak":
-            steam_root = getattr(args, "steam_root", None)
-            resolved_steam = Path(steam_root) if steam_root else None
-            if resolved_steam is None:
-                try:
-                    resolved_steam = prefix.find_steam_root()
-                except prefix.PrefixError:
-                    resolved_steam = None
-            env = launch.launch_env(exe)
-            if str(appid).isdigit():
-                env.setdefault("SteamAppId", str(appid))
-                env.setdefault("SteamGameId", str(appid))
-            fp_args = launch.flatpak_run_args(
-                exe,
-                env,
-                steam_root=resolved_steam,
-                wine_prefix=pfx,
-            )
-        cmd = launch.build_command(
-            appid, exe, extra, launcher=launcher, flatpak_args=fp_args
+        resolved_proton = prefix.resolve_proton(
+            appid=appid, wine_prefix=pfx, steam_root=steam_root
         )
+        umu_target = launch.umu_steam_target(appid, pfx, resolved_proton, launcher)
+        if umu_target is not None:
+            display_umu = (umu_target[0], umu_target[1], umu_target[2])
+            cmd = launch.build_umu_command(exe, extra)
+        else:
+            fp_args = None
+            if launcher and launcher[0] == "flatpak":
+                resolved_steam = Path(steam_root) if steam_root else None
+                if resolved_steam is None:
+                    try:
+                        resolved_steam = prefix.find_steam_root()
+                    except prefix.PrefixError:
+                        resolved_steam = None
+                env = launch.launch_env(exe)
+                if str(appid).isdigit():
+                    env.setdefault("SteamAppId", str(appid))
+                    env.setdefault("SteamGameId", str(appid))
+                fp_args = launch.flatpak_run_args(
+                    exe,
+                    env,
+                    steam_root=resolved_steam,
+                    wine_prefix=pfx,
+                )
+            cmd = launch.build_command(
+                appid, exe, extra, launcher=launcher, flatpak_args=fp_args
+            )
     say("[4/4] launch: " + " ".join(cmd))
     if umu:
         say(f"  umu: WINEPREFIX={pfx} PROTONPATH={umu[0]}")
+    elif display_umu is not None:
+        say(
+            f"  umu (bypassing flatpak protontricks): "
+            f"WINEPREFIX={display_umu[0]} PROTONPATH={display_umu[1]}"
+        )
     game_exe = getattr(args, "game_exe", None)
     marker = watch.exe_marker(game_exe) if game_exe else None
     stopped = watch.stop_existing(exe, dry_run=dry)
@@ -217,7 +232,7 @@ def _prepare(
         watch.spawn_watcher(
             appid,
             exe,
-            getattr(args, "steam_root", None),
+            steam_root,
             launch_when_game_runs=True,
             marker=marker,
         )
@@ -230,12 +245,8 @@ def _prepare(
             appid,
             exe,
             extra,
-            proton=prefix.resolve_proton(
-                appid=appid,
-                wine_prefix=pfx,
-                steam_root=getattr(args, "steam_root", None),
-            ),
-            steam_root=getattr(args, "steam_root", None),
+            proton=resolved_proton,
+            steam_root=steam_root,
         )
     if getattr(args, "no_autoquit", False):
         say("  auto-quit: disabled")

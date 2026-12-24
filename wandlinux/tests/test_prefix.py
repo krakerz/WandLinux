@@ -52,6 +52,18 @@ class PrefixTests(unittest.TestCase):
             with self.assertRaises(prefix.PrefixError):
                 prefix.from_steam_env({})
 
+    def test_library_paths_dedupes_symlinks(self):
+        with tempfile.TemporaryDirectory() as d:
+            real_steam = Path(d) / "var-home-steam"
+            (real_steam / "steamapps").mkdir(parents=True)
+            link_steam = Path(d) / "home-steam"
+            link_steam.symlink_to(real_steam)
+            (real_steam / "steamapps/libraryfolders.vdf").write_text(
+                f'"libraryfolders" {{ "0" {{ "path" "{real_steam}" }} "1" {{ "path" "{link_steam}" }} }}'
+            )
+            libs = prefix.library_paths(link_steam)
+            self.assertEqual(libs, [link_steam])
+
 
 if __name__ == "__main__":
     unittest.main()

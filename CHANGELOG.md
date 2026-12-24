@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.2] - 2026-12-24
+
+### Fixed
+
+- `wandlinux/launch.py` & `wandlinux/cli.py`: bypass Flatpak `protontricks` via
+  host `umu-run` (`PROTON_VERB=run`, `WINEPREFIX=<compat_dir>`,
+  `GAMEID=umu-<appid>`) when `umu-run` is available and both the Steam prefix
+  and Proton directory resolve. Flatpak isolates `/tmp`, which prevented Wine
+  from seeing a running Steam game's `/tmp/.wine-<uid>` socket and spawned a
+  second `wineserver` on the same prefix so WeMod could not hook the game.
+  Native `protontricks` installs remain unchanged, and Flatpak `protontricks`
+  remains the fallback when `umu-run` is unavailable.
+- `wandlinux/prefix.py`: deduplicate `library_paths()` by resolved path so
+  `/home` vs `/var/home` symlinks on Bazzite do not list Steam libraries twice.
+- `wandlinux/diag.py` & `wandlinux/watch.py`: capture `launcher_mode`,
+  running `wineserver` instances with a duplicate-wineserver warning, host
+  `.wine-<uid>/server-*` socket dirs, `umu-run`/prefix env vars in
+  `processes.txt`, `Steam libraries` count, and anonymized
+  `prefix-libraryfolders.vdf` in the **Pack Debug Log** bundle (plus log the
+  chosen launch mode in `watch-<appid>.log`) so Game Mode debugging needs no
+  SSH or Desktop Mode.
+
 ## [1.2.1] - 2026-12-24
 
 ### Fixed

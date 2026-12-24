@@ -400,6 +400,23 @@ def watch(
         if any(stopped.values()):
             print(f"watch: {format_stop_summary(stopped)}", flush=True)
         print(f"watch: game {appid} detected; launching {wemod_exe}", flush=True)
+        if procs is processes and getattr(launcher, "__name__", "") == "launch_wemod":
+            from . import launch as _launch
+
+            _pt = _launch.find_protontricks_launch()
+            _proton = prefix.resolve_proton(
+                appid=str(appid), wine_prefix=pfx if "pfx" in locals() else None, steam_root=steam_root
+            )
+            _umu = _launch.umu_steam_target(
+                appid, pfx if "pfx" in locals() else None, _proton, _pt
+            )
+            if _umu is not None:
+                print(
+                    f"watch: launch mode=umu-run (WINEPREFIX={_umu[0]}, PROTONPATH={_umu[1]}, GAMEID={_umu[2]})",
+                    flush=True,
+                )
+            elif _pt is not None:
+                print(f"watch: launch mode={_pt[0]}", flush=True)
         try:
             launcher(appid, wemod_exe, [])
         except Exception as e:  # noqa: BLE001 - detached; report and stop
