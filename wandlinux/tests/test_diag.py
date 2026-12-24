@@ -314,10 +314,20 @@ class TestCollectX11Windows(unittest.TestCase):
 
     def test_launcher_mode_and_wine_sockets(self):
         self.assertEqual(diag._launcher_mode("/usr/bin/protontricks-launch", False, False, "/usr/bin/umu-run"), "native-protontricks")
+        self.assertEqual(diag._launcher_mode("/usr/bin/protontricks-launch", True, True, "/usr/bin/umu-run", "/steam/SteamLinuxRuntime_4/_v2-entry-point"), "slr-bypass-flatpak")
         self.assertEqual(diag._launcher_mode("/usr/bin/protontricks-launch", True, True, "/usr/bin/umu-run"), "umu-bypass-flatpak")
         self.assertEqual(diag._launcher_mode("/usr/bin/protontricks-launch", True, True, None), "flatpak-protontricks")
+        self.assertEqual(diag._launcher_mode(None, False, False, None, "/steam/SteamLinuxRuntime_4/_v2-entry-point"), "slr-bypass-flatpak")
         self.assertEqual(diag._launcher_mode(None, False, False, "/usr/bin/umu-run"), "umu-only")
         self.assertEqual(diag._launcher_mode(None, False, False, None), "missing")
+        for var in (
+            "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+            "STEAM_COMPAT_MOUNTS",
+            "WINEFSYNC",
+            "WINEESYNC",
+            "WINENTSYNC",
+        ):
+            self.assertIn(var, diag._ALLOWLIST_ENV)
         with tempfile.TemporaryDirectory() as d:
             wine_dir = Path(d) / ".wine-1000"
             wine_dir.mkdir()
@@ -347,13 +357,15 @@ class TestCollectX11Windows(unittest.TestCase):
         self.assertEqual([w["pid"] for w in ws], [100, 200])
         txt = diag._format_summary_text(
             {
-                "launcher_mode": "umu-bypass-flatpak",
+                "launcher_mode": "slr-bypass-flatpak",
+                "steam_runtime": "~/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4/_v2-entry-point",
                 "wineservers": {"count": 2, "duplicate_warning": True, "instances": ws},
                 "wine_sockets": [".wine-<uid>/server-1-2"],
                 "steam": {"steam_root": "~/.local/share/Steam", "libraries": ["~/.local/share/Steam"]},
             }
         )
-        self.assertIn("Launcher mode: umu-bypass-flatpak", txt)
+        self.assertIn("Steam runtime: ~/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4/_v2-entry-point", txt)
+        self.assertIn("Launcher mode: slr-bypass-flatpak", txt)
         self.assertIn("Wineservers: 2 (DUPLICATE WINESERVER!)", txt)
         self.assertIn("Steam libraries (1): ~/.local/share/Steam", txt)
 

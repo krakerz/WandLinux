@@ -175,6 +175,7 @@ def _prepare(
     steam_root = getattr(args, "steam_root", None)
     resolved_proton = None
     display_umu = umu
+    display_slr = None
     if umu:
         cmd = launch.build_umu_command(exe, extra)
     else:
@@ -182,8 +183,18 @@ def _prepare(
         resolved_proton = prefix.resolve_proton(
             appid=appid, wine_prefix=pfx, steam_root=steam_root
         )
-        umu_target = launch.umu_steam_target(appid, pfx, resolved_proton, launcher)
-        if umu_target is not None:
+        slr_target = launch.slr_steam_target(
+            appid, pfx, resolved_proton, launcher, steam_root=steam_root
+        )
+        umu_target = (
+            None
+            if slr_target is not None
+            else launch.umu_steam_target(appid, pfx, resolved_proton, launcher)
+        )
+        if slr_target is not None:
+            display_slr = slr_target
+            cmd = launch.build_slr_command(slr_target[0], slr_target[2], exe, extra)
+        elif umu_target is not None:
             display_umu = (umu_target[0], umu_target[1], umu_target[2])
             cmd = launch.build_umu_command(exe, extra)
         else:
@@ -211,6 +222,11 @@ def _prepare(
     say("[4/4] launch: " + " ".join(cmd))
     if umu:
         say(f"  umu: WINEPREFIX={pfx} PROTONPATH={umu[0]}")
+    elif display_slr is not None:
+        say(
+            f"  slr (bypassing flatpak protontricks): "
+            f"STEAM_COMPAT_DATA_PATH={display_slr[1]} PROTON={display_slr[2]}"
+        )
     elif display_umu is not None:
         say(
             f"  umu (bypassing flatpak protontricks): "

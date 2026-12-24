@@ -308,6 +308,184 @@ def launch_wemod_umu(
     )
 
 
+def build_slr_command(
+    entry_point: Path,
+    proton: Path,
+    wemod_exe: Path,
+    extra_args: list[str],
+) -> list[str]:
+    """Build a host Steam Linux Runtime ``_v2-entry-point`` + ``proton runinprefix`` command."""
+    args = list(extra_args)
+    for flag in DEFAULT_CHROMIUM_ARGS:
+        if flag not in args:
+            args.append(flag)
+    return [
+        str(entry_point),
+        "--verb=run",
+        "--",
+        str(proton / "proton"),
+        "runinprefix",
+        str(wemod_exe),
+        *args,
+    ]
+
+
+def _running_wineserver_sync_env(
+    wine_prefix: Path,
+    proc_root: Path = Path("/proc"),
+) -> dict[str, str]:
+    """Mirror disabled fsync/esync/ntsync flags from a running wineserver for ``wine_prefix``."""
+    try:
+        target = wine_prefix.resolve()
+    except OSError:
+        target = wine_prefix
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        return {}
+    pairs = (
+        ("WINEFSYNC", "PROTON_NO_FSYNC"),
+        ("WINEESYNC", "PROTON_NO_ESYNC"),
+        ("WINENTSYNC", "PROTON_NO_NTSYNC"),
+    )
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            cmdline = (proc_root / entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        argv = cmdline.rstrip(b"\0").split(b"\0")
+        if not argv or Path(argv[0].decode("utf-8", "replace")).name != "wineserver":
+            continue
+        try:
+            raw_env = (proc_root / entry / "environ").read_bytes()
+        except OSError:
+            continue
+        penv: dict[str, str] = {}
+        for item in raw_env.split(b"\0"):
+            if b"=" not in item:
+                continue
+            k, v = item.split(b"=", 1)
+            penv[k.decode("utf-8", "replace")] = v.decode("utf-8", "replace")
+        cands: list[Path] = []
+        if wp := penv.get("WINEPREFIX"):
+            cands.append(Path(wp))
+        if compat := penv.get("STEAM_COMPAT_DATA_PATH"):
+            cands.append(Path(compat) / "pfx")
+        matched = False
+        for cand in cands:
+            try:
+                if cand.resolve() == target:
+                    matched = True
+                    break
+            except OSError:
+                if cand == target:
+                    matched = True
+                    break
+        if not matched:
+            continue
+        out: dict[str, str] = {}
+        for wine_key, proton_no_key in pairs:
+            no_val = penv.get(proton_no_key, "")
+            if penv.get(wine_key) == "0" or (no_val and no_val != "0"):
+                out[proton_no_key] = "1"
+        return out
+    return {}
+
+
+def slr_env(
+    compat_dir: Path,
+    proton: Path,
+    wemod_exe: Path,
+    appid: str | int,
+    steam_root: Path,
+    env: dict[str, str] | None = None,
+    proc_root: Path = Path("/proc"),
+) -> dict[str, str]:
+    """Environment for host Steam Linux Runtime ``_v2-entry-point`` + ``proton runinprefix``."""
+    out = launch_env(wemod_exe, env)
+    out.pop("WINEPREFIX", None)
+    out.pop("UMU_ID", None)
+    xa = out.get("XAUTHORITY")
+    if xa and not Path(xa).exists():
+        out.pop("XAUTHORITY", None)
+    out["STEAM_COMPAT_DATA_PATH"] = str(compat_dir)
+    out["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = str(steam_root)
+    if str(appid).isdigit():
+        appid_s = str(appid)
+        out["STEAM_COMPAT_APP_ID"] = appid_s
+        out["SteamAppId"] = appid_s
+        out["SteamGameId"] = appid_s
+    mounts: list[str] = []
+    seen_mounts: set[str] = set()
+    existing = out.get("STEAM_COMPAT_MOUNTS", "")
+    for item in existing.split(":"):
+        if item and item not in seen_mounts:
+            seen_mounts.add(item)
+            mounts.append(item)
+    for raw_path in (Path(wemod_exe).parent, Path(proton)):
+        try:
+            resolved = str(raw_path.resolve())
+        except OSError:
+            resolved = str(raw_path)
+        if resolved and resolved not in seen_mounts:
+            seen_mounts.add(resolved)
+            mounts.append(resolved)
+    if mounts:
+        out["STEAM_COMPAT_MOUNTS"] = ":".join(mounts)
+    for k, v in _running_wineserver_sync_env(compat_dir / "pfx", proc_root=proc_root).items():
+        out.setdefault(k, v)
+    return out
+
+
+def slr_steam_target(
+    appid: str | int,
+    wine_prefix: Path | None,
+    proton: Path | None,
+    launcher: list[str] | None,
+    steam_root: Path | None = None,
+) -> tuple[Path, Path, Path, Path] | None:
+    """Return ``(entry_point, compat_dir, proton, steam_root)`` to bypass Flatpak protontricks."""
+    if launcher is not None and launcher[0] != "flatpak":
+        return None
+    if wine_prefix is None or proton is None or not (proton / "proton").is_file():
+        return None
+    try:
+        resolved_steam = (
+            prefix.find_steam_root(steam_root)
+            if steam_root is not None
+            else prefix.find_steam_root()
+        )
+    except prefix.PrefixError:
+        return None
+    entry_point = prefix.find_proton_runtime(proton, steam_root=resolved_steam)
+    if entry_point is None:
+        return None
+    compat_dir = wine_prefix.parent if wine_prefix.name == "pfx" else wine_prefix
+    return entry_point, compat_dir, proton, resolved_steam
+
+
+def launch_wemod_slr(
+    entry_point: Path,
+    compat_dir: Path,
+    proton: Path,
+    wemod_exe: Path,
+    appid: str | int,
+    steam_root: Path,
+    extra_args: list[str] | None = None,
+    grace_seconds: float = DEFAULT_GRACE_SECONDS,
+) -> subprocess.Popen:
+    """Start WeMod in a Steam Proton prefix via Steam Linux Runtime ``_v2-entry-point``."""
+    if not Path(wemod_exe).is_file():
+        raise LaunchError(f"WeMod.exe not found: {wemod_exe} (run `wandlinux setup`)")
+    return _spawn(
+        build_slr_command(entry_point, proton, wemod_exe, extra_args or []),
+        slr_env(compat_dir, proton, wemod_exe, appid, steam_root),
+        grace_seconds,
+    )
+
+
 def umu_steam_target(
     appid: str | int,
     wine_prefix: Path | None,
@@ -342,11 +520,6 @@ def launch_wemod(
     reporting success. A zero exit is accepted: some launchers detach and return.
     """
     launcher = find_protontricks_launch()
-    if launcher is None and shutil.which("umu-run") is None:
-        raise LaunchError(
-            "protontricks-launch not found on PATH or as Flatpak "
-            "(install protontricks or com.github.Matoking.protontricks)"
-        )
     if not Path(wemod_exe).is_file():
         raise LaunchError(f"WeMod.exe not found: {wemod_exe} (run `wandlinux setup`)")
     env = launch_env(wemod_exe)
@@ -366,6 +539,26 @@ def launch_wemod(
     ):
         proton = prefix.resolve_proton(
             appid=str(appid), wine_prefix=pfx, steam_root=steam_root
+        )
+    resolved_steam = steam_root
+    if (launcher is None or launcher[0] == "flatpak") and resolved_steam is None:
+        try:
+            resolved_steam = prefix.find_steam_root()
+        except prefix.PrefixError:
+            resolved_steam = None
+    slr_target = slr_steam_target(
+        appid, pfx, proton, launcher, steam_root=resolved_steam
+    )
+    if slr_target is not None:
+        return launch_wemod_slr(
+            slr_target[0],
+            slr_target[1],
+            slr_target[2],
+            wemod_exe,
+            appid,
+            slr_target[3],
+            extra_args,
+            grace_seconds=grace_seconds,
         )
     umu_target = umu_steam_target(appid, pfx, proton, launcher)
     if umu_target is not None:
@@ -389,12 +582,6 @@ def launch_wemod(
     if str(appid).isdigit():
         env.setdefault("SteamAppId", str(appid))
         env.setdefault("SteamGameId", str(appid))
-    resolved_steam = steam_root
-    if launcher[0] == "flatpak" and resolved_steam is None:
-        try:
-            resolved_steam = prefix.find_steam_root()
-        except prefix.PrefixError:
-            resolved_steam = None
     fp_args = (
         flatpak_run_args(wemod_exe, env, steam_root=resolved_steam, wine_prefix=pfx)
         if launcher[0] == "flatpak"

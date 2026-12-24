@@ -152,6 +152,7 @@ _OFFICIAL_PROTON_NAMES = {
 _DISPLAY_NAME_RE = re.compile(r'"display_name"\s+"((?:[^"\\]|\\.)*)"')
 _INSTALLDIR_RE = re.compile(r'"installdir"\s+"((?:[^"\\]|\\.)*)"')
 _ACF_NAME_RE = re.compile(r'"name"\s+"((?:[^"\\]|\\.)*)"')
+_REQUIRE_TOOL_APPID_RE = re.compile(r'"require_tool_appid"\s+"(\d+)"')
 
 
 def _unescape_vdf(val: str) -> str:
@@ -526,6 +527,46 @@ def proton_display_name(
                 if nm:
                     return _unescape_vdf(nm.group(1))
     return proton_dir.name
+
+
+def find_proton_runtime(
+    proton: Path,
+    steam_root: Path | None = None,
+) -> Path | None:
+    """Locate the Steam Linux Runtime ``_v2-entry-point`` required by ``proton``.
+
+    Reads ``require_tool_appid`` from ``<proton>/toolmanifest.vdf`` and searches
+    every Steam library for ``appmanifest_<id>.acf``. Returns None if missing.
+    """
+    manifest = proton / "toolmanifest.vdf"
+    try:
+        text = manifest.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    m = _REQUIRE_TOOL_APPID_RE.search(text)
+    if not m:
+        return None
+    tool_appid = m.group(1)
+    try:
+        root = find_steam_root(steam_root) if steam_root is not None else find_steam_root()
+    except PrefixError:
+        return None
+    for lib in library_paths(root):
+        acf = lib / "steamapps" / f"appmanifest_{tool_appid}.acf"
+        if not acf.is_file():
+            continue
+        try:
+            acf_text = acf.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        im = _INSTALLDIR_RE.search(acf_text)
+        if not im:
+            continue
+        installdir = _unescape_vdf(im.group(1))
+        entry = lib / "steamapps" / "common" / installdir / "_v2-entry-point"
+        if entry.is_file():
+            return entry
+    return None
 
 
 def proton_for_prefix(wine_prefix: Path) -> Path | None:

@@ -407,16 +407,29 @@ def watch(
             _proton = prefix.resolve_proton(
                 appid=str(appid), wine_prefix=pfx if "pfx" in locals() else None, steam_root=steam_root
             )
-            _umu = _launch.umu_steam_target(
-                appid, pfx if "pfx" in locals() else None, _proton, _pt
+            _slr = _launch.slr_steam_target(
+                appid,
+                pfx if "pfx" in locals() else None,
+                _proton,
+                _pt,
+                steam_root=steam_root,
             )
-            if _umu is not None:
+            if _slr is not None:
                 print(
-                    f"watch: launch mode=umu-run (WINEPREFIX={_umu[0]}, PROTONPATH={_umu[1]}, GAMEID={_umu[2]})",
+                    f"watch: launch mode=slr (runtime={_slr[0]}, proton={_slr[2]}, appid={appid})",
                     flush=True,
                 )
-            elif _pt is not None:
-                print(f"watch: launch mode={_pt[0]}", flush=True)
+            else:
+                _umu = _launch.umu_steam_target(
+                    appid, pfx if "pfx" in locals() else None, _proton, _pt
+                )
+                if _umu is not None:
+                    print(
+                        f"watch: launch mode=umu-run (WINEPREFIX={_umu[0]}, PROTONPATH={_umu[1]}, GAMEID={_umu[2]})",
+                        flush=True,
+                    )
+                elif _pt is not None:
+                    print(f"watch: launch mode={_pt[0]}", flush=True)
         try:
             launcher(appid, wemod_exe, [])
         except Exception as e:  # noqa: BLE001 - detached; report and stop

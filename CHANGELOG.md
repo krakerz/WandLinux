@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.3] - 2026-12-24
+
+### Fixed
+
+- `wandlinux/prefix.py`, `wandlinux/launch.py`, `wandlinux/cli.py`,
+  `wandlinux/watch.py`: bypass Flatpak `protontricks` using Steam's own
+  **Steam Linux Runtime** `_v2-entry-point` (`--verb=run -- <proton>/proton runinprefix ...`)
+  on the host instead of `umu-run`. Older `umu-launcher` builds (such as 1.2.9
+  on Bazzite 43) crash on Proton 11.0 / `steamrt4` with
+  `ValueError: Failed to match ... with a container runtime`. The runtime is
+  resolved generically from `<proton>/toolmanifest.vdf` (`require_tool_appid`)
+  and `appmanifest_<id>.acf`, working across soldier, sniper, steamrt4, and
+  future runtimes. Native `protontricks` stays unchanged; `umu-run` and Flatpak
+  `protontricks` remain fallbacks when no runtime entry point is found.
+- `wandlinux/launch.py`: scrub `WINEPREFIX`, `UMU_ID`, and stale nonexistent
+  `XAUTHORITY` paths in `slr_env()`, populate `STEAM_COMPAT_DATA_PATH`,
+  `STEAM_COMPAT_CLIENT_INSTALL_PATH`, `STEAM_COMPAT_APP_ID`, `SteamAppId`,
+  `SteamGameId`, and `STEAM_COMPAT_MOUNTS` (including resolved paths for
+  Bazzite `/home` -> `/var/home` symlinks), and mirror disabled
+  fsync/esync/ntsync flags from a running prefix `wineserver`.
+- `wandlinux/diag.py`: report `slr-bypass-flatpak` and `steam_runtime` in
+  `summary.json` / `summary.txt`, and allowlist
+  `STEAM_COMPAT_CLIENT_INSTALL_PATH`, `STEAM_COMPAT_MOUNTS`, `WINEFSYNC`,
+  `WINEESYNC`, and `WINENTSYNC` in `processes.txt`.
+
 ## [1.2.2] - 2026-12-24
 
 ### Fixed
