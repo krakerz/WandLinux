@@ -174,6 +174,62 @@ class RunningTargetsTests(unittest.TestCase):
         self.assertEqual(out[0].appid, "3123456789")
         self.assertEqual(out[0].exes, ("CustomGame.exe",))
 
+    def test_wine_combined_argv0_detects_wemod_and_game_with_space(self):
+        with FakeProc() as fp:
+            pfx = fp.root / "steamapps/compatdata/274190/pfx"
+            (pfx / "drive_c").mkdir(parents=True)
+            compat = str(fp.root / "steamapps/compatdata/274190")
+            fp.add_pid(
+                100,
+                {"STEAM_COMPAT_DATA_PATH": compat},
+                [r"Z:\Games\My Game.exe --windowed"],
+            )
+            fp.add_pid(
+                101,
+                {"STEAM_COMPAT_DATA_PATH": compat},
+                [r"Z:\home\u\.local\share\wandlinux\wemod-11.6.0\WeMod.exe --no-sandbox"],
+            )
+            out = targets.running_targets(proc_root=fp.root)
+        self.assertEqual(len(out), 1)
+        t = out[0]
+        self.assertTrue(t.wemod_running)
+        self.assertEqual(t.exes, ("My Game.exe",))
+
+    def test_wemod_auxiliary_service_does_not_set_wemod_running(self):
+        with FakeProc() as fp:
+            pfx = fp.root / "steamapps/compatdata/274190/pfx"
+            (pfx / "drive_c").mkdir(parents=True)
+            compat = str(fp.root / "steamapps/compatdata/274190")
+            fp.add_pid(100, {"STEAM_COMPAT_DATA_PATH": compat}, ["Broforce_beta.exe"])
+            fp.add_pid(
+                101,
+                {"STEAM_COMPAT_DATA_PATH": compat},
+                [r"Z:\home\u\.local\share\wandlinux\wemod-11.6.0\WeModAuxiliaryService.exe"],
+            )
+            fp.add_pid(
+                102,
+                {"STEAM_COMPAT_DATA_PATH": compat},
+                [r"Z:\home\u\.local\share\wandlinux\wemod-11.6.0\WeMod_ExecutionStub.exe"],
+            )
+            out = targets.running_targets(proc_root=fp.root)
+        self.assertEqual(len(out), 1)
+        self.assertFalse(out[0].wemod_running)
+        self.assertIn("Broforce_beta.exe", out[0].exes)
+
+    def test_quoted_game_exe_with_space_and_flag(self):
+        self.assertEqual(
+            targets._exe_token(r'"C:\Program Files\Game Name.exe" --flag'),
+            "game name.exe",
+        )
+        self.assertEqual(
+            targets._exe_token(r"Z:\home\u\wemod-11.6.0\WeMod.exe --no-sandbox"),
+            "wemod.exe",
+        )
+        self.assertEqual(
+            targets._exe_token(r"WeModAuxiliaryService.exe"),
+            "wemodauxiliaryservice.exe",
+        )
+
 
 class AppNameTests(unittest.TestCase):
     def test_appmanifest_name(self):

@@ -4,6 +4,38 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.4] - 2026-12-24
+
+### Fixed
+
+- `wandlinux/targets.py`: extract executable basenames with `_exe_display_name()`
+  / `_exe_token()` so Wine processes that pack arguments into `argv[0]` (e.g.
+  `Z:\...\WeMod.exe --no-sandbox`) correctly report `wemod_running=True` without
+  polluting `exes`, while keeping `WeModAuxiliaryService.exe` and
+  `WeMod_ExecutionStub.exe` excluded.
+- `decky-plugin/main.py` & `wandlinux/watch.py`: rotate non-empty
+  `decky-attach.log` and `watch-<appid>.log` to `.prev.log` before overwriting on
+  a new run, and add UTC `[HH:MM:SS]` prefixes to key `watch:` lifecycle lines.
+- `wandlinux/diag.py`: expand **Pack Debug Log** into a one-shot, anonymized
+  Game Mode troubleshooting bundle:
+  - include processes matching `STEAM_COMPAT_DATA_PATH` / `WINEPREFIX` and
+    expand `_ALLOWLIST_ENV` with Proton/DXVK/Wine/layer/LD_PRELOAD variables;
+  - raise `collect_logs` default limit to 20 files and record `log_meta`
+    (`mtime_utc`, size, truncated) in `summary.json` and `summary.txt`;
+  - add `prefix-health.txt` (resolved Proton + version + `toolmanifest.vdf`,
+    `config_info`, `dosdevices`, `WeMod`/`Wand` symlinks, `.NET` dirs,
+    `CompatToolMapping` names only, safe `appmanifest` fields, `Temp` listing
+    and matching log tails, `~/.wandlinux` wrapper) and `steam-libraryfolders.vdf`;
+  - capture anonymized WeMod/Wand userdata logs (`games/logs/**`, text files in
+    `games/crash/**`, `weobs/weobs.log`, `App/init.json`, `logs/*.log`,
+    `service-ports.json`) plus metadata-only crash/Crashpad/trainer listings
+    (never `Preferences`, `Local State`, `Cookies`, or binary `.dmp` contents);
+  - add `system-health.txt` (`wandlinux`/Decky versions, `umu-run`, Flatpak
+    `protontricks`, `/dev/ntsync`, `free -h`, `df -h`, detailed `/tmp/.wine-<uid>`
+    servers) and `crash-info.txt` (filtered `coredumpctl`, user/kernel
+    `journalctl` hints with `crash_hints` counts in `summary.json` and
+    `summary.txt`), all with short subprocess timeouts.
+
 ## [1.2.3] - 2026-12-24
 
 ### Fixed

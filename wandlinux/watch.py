@@ -36,6 +36,10 @@ DEFAULT_GAME_TIMEOUT = 600.0  # how long to wait for the game before giving up
 GAME_SETTLE = 5.0  # let the game's wineserver finish starting before joining it
 
 
+def _ts() -> str:
+    return time.strftime("[%H:%M:%S]", time.gmtime())
+
+
 def config_path() -> Path:
     """Return the user WandLinux config file path."""
     xdg = os.environ.get("XDG_CONFIG_HOME")
@@ -399,7 +403,7 @@ def watch(
         stopped = stop_existing(wemod_exe, procs=procs, kill=kill)
         if any(stopped.values()):
             print(f"watch: {format_stop_summary(stopped)}", flush=True)
-        print(f"watch: game {appid} detected; launching {wemod_exe}", flush=True)
+        print(f"{_ts()} watch: game {appid} detected; launching {wemod_exe}", flush=True)
         if procs is processes and getattr(launcher, "__name__", "") == "launch_wemod":
             from . import launch as _launch
 
@@ -416,7 +420,7 @@ def watch(
             )
             if _slr is not None:
                 print(
-                    f"watch: launch mode=slr (runtime={_slr[0]}, proton={_slr[2]}, appid={appid})",
+                    f"{_ts()} watch: launch mode=slr (runtime={_slr[0]}, proton={_slr[2]}, appid={appid})",
                     flush=True,
                 )
             else:
@@ -425,15 +429,15 @@ def watch(
                 )
                 if _umu is not None:
                     print(
-                        f"watch: launch mode=umu-run (WINEPREFIX={_umu[0]}, PROTONPATH={_umu[1]}, GAMEID={_umu[2]})",
+                        f"{_ts()} watch: launch mode=umu-run (WINEPREFIX={_umu[0]}, PROTONPATH={_umu[1]}, GAMEID={_umu[2]})",
                         flush=True,
                     )
                 elif _pt is not None:
-                    print(f"watch: launch mode={_pt[0]}", flush=True)
+                    print(f"{_ts()} watch: launch mode={_pt[0]}", flush=True)
         try:
             launcher(appid, wemod_exe, [])
         except Exception as e:  # noqa: BLE001 - detached; report and stop
-            print(f"watch: WeMod launch failed: {e}", file=sys.stderr, flush=True)
+            print(f"{_ts()} watch: WeMod launch failed: {e}", file=sys.stderr, flush=True)
             return 1
     if x11_sync is None:
         if procs is processes and os.environ.get("DISPLAY"):
@@ -463,7 +467,7 @@ def watch(
             if not wemod_seen:
                 wemod_seen = True
                 print(
-                    f"watch: WeMod detected (pids={wemods}, DISPLAY={disp_label})",
+                    f"{_ts()} watch: WeMod detected (pids={wemods}, DISPLAY={disp_label})",
                     flush=True,
                 )
             wemod_polls += 1
@@ -489,11 +493,13 @@ def watch(
             _tagged, restored = _unpack_sync(x11_sync(appid, []))
             if restored:
                 print(
-                    f"watch: restored {restored} IconicState game window(s) for {appid}",
+                    f"{_ts()} watch: restored {restored} IconicState game window(s) for {appid}",
                     flush=True,
                 )
+            print(f"{_ts()} watch: WeMod exited; watcher exiting", flush=True)
             return 0  # WeMod closed by the user: nothing left to do
         elif clock() - started >= start_timeout:
+            print(f"{_ts()} watch: WeMod start timeout; watcher exiting", flush=True)
             return 0  # WeMod never started; give up instead of watching forever
         if _matching(current, marker):
             seen_game, absent_since = True, None
@@ -502,6 +508,10 @@ def watch(
             if absent_since is None:
                 absent_since = now
             elif now - absent_since >= grace:
+                print(
+                    f"{_ts()} watch: game {appid} exited; stopping WeMod ({wemods}) and exiting",
+                    flush=True,
+                )
                 kill_pids(wemods, kill)
                 return 0
         sleep(interval)
@@ -544,6 +554,11 @@ def spawn_watcher(
     try:
         log_path = _watch_log_path(appid)
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if log_path.is_file() and log_path.stat().st_size > 0:
+                os.replace(log_path, log_path.with_name(f"{log_path.stem}.prev.log"))
+        except OSError:
+            pass
         log_file = log_path.open("w", encoding="utf-8", errors="replace")
     except OSError:
         log_file = None
