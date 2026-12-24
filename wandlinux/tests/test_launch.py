@@ -66,6 +66,29 @@ class LaunchTests(unittest.TestCase):
         self.assertNotIn("VK_LOADER_LAYERS_ALLOW", env)
         self.assertNotIn("ENABLE_GAMESCOPE_WSI", env)
 
+    def test_clean_env_strips_dxgi_dll_override_only(self):
+        self.assertNotIn("WINEDLLOVERRIDES", launch.clean_env({"WINEDLLOVERRIDES": "dxgi=n"}))
+        self.assertNotIn("WINEDLLOVERRIDES", launch.clean_env({"WINEDLLOVERRIDES": "DXGI=n"}))
+        self.assertNotIn("WINEDLLOVERRIDES", launch.clean_env({"WINEDLLOVERRIDES": "dxgi=n;"}))
+        self.assertEqual(
+            launch.clean_env({"WINEDLLOVERRIDES": "winmm=n;dxgi=n"})["WINEDLLOVERRIDES"],
+            "winmm=n",
+        )
+        self.assertEqual(
+            launch.clean_env({"WINEDLLOVERRIDES": "d3d11,dxgi.dll=n,b;winmm=n"})[
+                "WINEDLLOVERRIDES"
+            ],
+            "d3d11=n,b;winmm=n",
+        )
+        self.assertNotIn(
+            "WINEDLLOVERRIDES",
+            launch.clean_env({"WINEDLLOVERRIDES": "dxgi.dll"}),
+        )
+        self.assertEqual(
+            launch.clean_env({"WINEDLLOVERRIDES": "winmm;dxgi"})["WINEDLLOVERRIDES"],
+            "winmm",
+        )
+
     def test_build_command(self):
         cmd = launch.build_command(42, Path("/w/WeMod.exe"), ["--foo"])
         self.assertEqual(
@@ -214,6 +237,22 @@ class LaunchEnvTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             env = launch.launch_env(self._dir(t, False), {})
             self.assertNotIn("WINEDLLOVERRIDES", env)
+
+    def test_launch_env_strips_dxgi_override(self):
+        with tempfile.TemporaryDirectory() as t:
+            env = launch.launch_env(
+                self._dir(t, False), {"WINEDLLOVERRIDES": "dxgi=n"}
+            )
+            self.assertNotIn("WINEDLLOVERRIDES", env)
+
+    def test_launch_env_wand_strips_dxgi_keeps_other_overrides(self):
+        with tempfile.TemporaryDirectory() as t:
+            env = launch.launch_env(
+                self._dir(t, True), {"WINEDLLOVERRIDES": "dxgi=n;winmm=n"}
+            )
+            self.assertEqual(
+                env["WINEDLLOVERRIDES"], "winmm=n;" + launch.WAND_DLL_OVERRIDES
+            )
 
     def test_opt_out(self):
         with tempfile.TemporaryDirectory() as t:
@@ -634,6 +673,28 @@ class FlatpakLaunchTests(unittest.TestCase):
             self.assertEqual(env_keep["XAUTHORITY"], str(existing_xa))
             # Explicit user env wins over setdefault
             self.assertEqual(env_keep["PROTON_NO_FSYNC"], "0")
+
+    def test_slr_env_strips_dxgi_override(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            wemod_dir = root / "wandlinux/wemod-11"
+            wemod_dir.mkdir(parents=True)
+            exe = wemod_dir / "WeMod.exe"
+            exe.write_bytes(b"MZ")
+            proton = root / "steam/steamapps/common/Proton 11.0"
+            proton.mkdir(parents=True)
+            compat_dir = root / "steam/steamapps/compatdata/274190"
+            (compat_dir / "pfx").mkdir(parents=True)
+            env = launch.slr_env(
+                compat_dir,
+                proton,
+                exe,
+                274190,
+                root / "steam",
+                env={"WINEDLLOVERRIDES": "dxgi=n"},
+                proc_root=root / "proc",
+            )
+            self.assertNotIn("WINEDLLOVERRIDES", env)
 
     def test_slr_steam_target_and_launch_priority(self):
         with tempfile.TemporaryDirectory() as t:

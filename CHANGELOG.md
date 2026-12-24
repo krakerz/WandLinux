@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.5] - 2026-12-24
+
+### Fixed
+
+- `wandlinux/launch.py`: strip `dxgi` entries from inherited `WINEDLLOVERRIDES`
+  inside `clean_env()` (via `_strip_dll_overrides()` and
+  `_SCRUB_DLL_OVERRIDES`) while preserving unrelated overrides such as
+  `winmm=n`. Steam/Bazzite exports `WINEDLLOVERRIDES=dxgi=n` for games; when
+  inherited by `watch.py` -> WeMod, Proton 11.0 aborts repeatedly on
+  unimplemented `dxgi.dll.DXGID3D10CreateDevice` and crash-loops WeMod's
+  Chromium GPU process.
+
 ## [1.2.4] - 2026-12-24
 
 ### Fixed
