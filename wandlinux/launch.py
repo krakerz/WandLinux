@@ -11,6 +11,22 @@ from . import extract, prefix
 
 DEFAULT_GRACE_SECONDS = 2.0
 
+PROTONTRICKS_FLATPAK_ID = "com.github.Matoking.protontricks"
+
+_FLATPAK_FORWARD_ENV = (
+    "PROTON_VERSION",
+    "SteamAppId",
+    "SteamGameId",
+    "WINEDLLOVERRIDES",
+    "VK_LOADER_LAYERS_DISABLE",
+    "VK_LOADER_LAYERS_ALLOW",
+    "ENABLE_GAMESCOPE_WSI",
+    "DISABLE_LSFGVK",
+    "DISABLE_LSFG",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+)
+
 # Chromium's sandbox attributes are unsupported by Wine/Proton's
 # CreateProcessInternalW, so the GPU process dies with
 # "GPU process launch failed: error_code=43" and no window appears.
@@ -122,12 +138,109 @@ def launch_env(wemod_exe: Path, env: dict[str, str] | None = None) -> dict[str, 
     return out
 
 
-def build_command(appid: str | int, wemod_exe: Path, extra_args: list[str]) -> list[str]:
+def has_flatpak_protontricks() -> bool:
+    """Return True if the Flatpak build of protontricks is installed."""
+    if shutil.which("flatpak") is None:
+        return False
+    try:
+        res = subprocess.run(
+            ["flatpak", "info", PROTONTRICKS_FLATPAK_ID],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _is_flatpak_wrapper(path: str) -> bool:
+    """Return True if ``path`` is a shell wrapper delegating to Flatpak protontricks."""
+    try:
+        raw = Path(path).read_bytes()[:16384]
+    except OSError:
+        return False
+    if b"\x00" in raw:
+        return False
+    text = raw.decode("utf-8", "ignore")
+    return PROTONTRICKS_FLATPAK_ID in text and "flatpak" in text
+
+
+def find_protontricks_launch() -> list[str] | None:
+    """Locate ``protontricks-launch``, bypassing bare Flatpak shims so args can be forwarded."""
+    native = shutil.which("protontricks-launch")
+    if native is not None:
+        if _is_flatpak_wrapper(native) and shutil.which("flatpak") is not None:
+            return [
+                "flatpak",
+                "run",
+                "--command=protontricks-launch",
+                PROTONTRICKS_FLATPAK_ID,
+            ]
+        return ["protontricks-launch"]
+    if has_flatpak_protontricks():
+        return [
+            "flatpak",
+            "run",
+            "--command=protontricks-launch",
+            PROTONTRICKS_FLATPAK_ID,
+        ]
+    return None
+
+
+def flatpak_run_args(
+    wemod_exe: Path,
+    env: dict[str, str],
+    steam_root: Path | None = None,
+    wine_prefix: Path | None = None,
+) -> list[str]:
+    """Build extra ``flatpak run`` options for filesystem access and env forwarding."""
+    args: list[str] = []
+    home = Path.home().resolve()
+    mounted: list[Path] = []
+
+    def _add_mount(path: Path) -> None:
+        resolved = path.resolve()
+        if str(resolved) == "/" or resolved == home:
+            return
+        if any(resolved == m or m in resolved.parents for m in mounted):
+            return
+        mounted.append(resolved)
+        args.append(f"--filesystem={resolved}")
+
+    share_dir = Path(wemod_exe).resolve().parent
+    if share_dir.parent.name == "wandlinux":
+        share_dir = share_dir.parent
+    _add_mount(share_dir)
+    if steam_root is not None and Path(steam_root).exists():
+        # Bazzite/ostree symlinks /home -> /var/home; pass the resolved Steam
+        # root explicitly so Flatpak protontricks sees it regardless of manifest.
+        _add_mount(Path(steam_root))
+    if wine_prefix is not None and Path(wine_prefix).exists():
+        _add_mount(Path(wine_prefix).parent)
+    for key in _FLATPAK_FORWARD_ENV:
+        val = env.get(key)
+        if val:
+            args.append(f"--env={key}={val}")
+    return args
+
+
+def build_command(
+    appid: str | int,
+    wemod_exe: Path,
+    extra_args: list[str],
+    launcher: list[str] | None = None,
+    flatpak_args: list[str] | None = None,
+) -> list[str]:
     args = list(extra_args)
     for flag in DEFAULT_CHROMIUM_ARGS:
         if flag not in args:
             args.append(flag)
-    return ["protontricks-launch", "--appid", str(appid), str(wemod_exe), *args]
+    cmd = list(launcher) if launcher else ["protontricks-launch"]
+    if cmd[0] == "flatpak" and flatpak_args:
+        cmd = [*cmd[:-1], *flatpak_args, cmd[-1]]
+    return [*cmd, "--appid", str(appid), str(wemod_exe), *args]
 
 
 def _spawn(cmd: list[str], env: dict[str, str], grace_seconds: float) -> subprocess.Popen:
@@ -210,18 +323,23 @@ def launch_wemod(
     (missing Proton runtime, bad prefix, ...), so surface that instead of
     reporting success. A zero exit is accepted: some launchers detach and return.
     """
-    if shutil.which("protontricks-launch") is None:
-        raise LaunchError("protontricks-launch not found on PATH (install protontricks)")
+    launcher = find_protontricks_launch()
+    if launcher is None:
+        raise LaunchError(
+            "protontricks-launch not found on PATH or as Flatpak "
+            "(install protontricks or com.github.Matoking.protontricks)"
+        )
     if not Path(wemod_exe).is_file():
         raise LaunchError(f"WeMod.exe not found: {wemod_exe} (run `wandlinux setup`)")
     env = launch_env(wemod_exe)
+    pfx: Path | None = None
+    if ("PROTON_VERSION" not in env and proton is None) or launcher[0] == "flatpak":
+        try:
+            pfx = prefix.find_prefix(str(appid), steam_root)
+        except prefix.PrefixError:
+            pfx = None
     if "PROTON_VERSION" not in env:
         if proton is None:
-            pfx: Path | None = None
-            try:
-                pfx = prefix.find_prefix(str(appid), steam_root)
-            except prefix.PrefixError:
-                pfx = None
             proton = prefix.resolve_proton(
                 appid=str(appid), wine_prefix=pfx, steam_root=steam_root
             )
@@ -232,8 +350,25 @@ def launch_wemod(
     if str(appid).isdigit():
         env.setdefault("SteamAppId", str(appid))
         env.setdefault("SteamGameId", str(appid))
+    resolved_steam = steam_root
+    if launcher[0] == "flatpak" and resolved_steam is None:
+        try:
+            resolved_steam = prefix.find_steam_root()
+        except prefix.PrefixError:
+            resolved_steam = None
+    fp_args = (
+        flatpak_run_args(wemod_exe, env, steam_root=resolved_steam, wine_prefix=pfx)
+        if launcher[0] == "flatpak"
+        else None
+    )
     return _spawn(
-        build_command(appid, wemod_exe, extra_args or []),
+        build_command(
+            appid,
+            wemod_exe,
+            extra_args or [],
+            launcher=launcher,
+            flatpak_args=fp_args,
+        ),
         env,
         grace_seconds,
     )

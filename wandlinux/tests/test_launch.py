@@ -283,3 +283,199 @@ class UmuLaunchTests(unittest.TestCase):
                 launch.launch_wemod(42, exe, steam_root=root)
             env = spawn_mock.call_args.args[1]
             self.assertEqual(env["PROTON_VERSION"], "Proton Experimental")
+
+
+class FlatpakLaunchTests(unittest.TestCase):
+    def test_has_flatpak_protontricks_true_and_false(self):
+        with mock.patch("wandlinux.launch.shutil.which", return_value="/usr/bin/flatpak"), \
+             mock.patch("wandlinux.launch.subprocess.run", return_value=mock.Mock(returncode=0)) as run:
+            self.assertTrue(launch.has_flatpak_protontricks())
+            run.assert_called_once_with(
+                ["flatpak", "info", launch.PROTONTRICKS_FLATPAK_ID],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+
+        with mock.patch("wandlinux.launch.shutil.which", return_value="/usr/bin/flatpak"), \
+             mock.patch("wandlinux.launch.subprocess.run", return_value=mock.Mock(returncode=1)):
+            self.assertFalse(launch.has_flatpak_protontricks())
+
+    def test_has_flatpak_protontricks_no_binary_or_exception(self):
+        with mock.patch("wandlinux.launch.shutil.which", return_value=None):
+            self.assertFalse(launch.has_flatpak_protontricks())
+
+        with mock.patch("wandlinux.launch.shutil.which", return_value="/usr/bin/flatpak"), \
+             mock.patch("wandlinux.launch.subprocess.run", side_effect=OSError("no flatpak")):
+            self.assertFalse(launch.has_flatpak_protontricks())
+
+        with mock.patch("wandlinux.launch.shutil.which", return_value="/usr/bin/flatpak"), \
+             mock.patch(
+                 "wandlinux.launch.subprocess.run",
+                 side_effect=subprocess.TimeoutExpired(cmd="flatpak", timeout=5),
+             ):
+            self.assertFalse(launch.has_flatpak_protontricks())
+
+    def test_find_protontricks_launch_priority(self):
+        with mock.patch("wandlinux.launch.shutil.which", return_value="/usr/bin/protontricks-launch"), \
+             mock.patch("wandlinux.launch.has_flatpak_protontricks") as fp:
+            self.assertEqual(launch.find_protontricks_launch(), ["protontricks-launch"])
+            fp.assert_not_called()
+
+        with mock.patch("wandlinux.launch.shutil.which", return_value=None), \
+             mock.patch("wandlinux.launch.has_flatpak_protontricks", return_value=True):
+            self.assertEqual(
+                launch.find_protontricks_launch(),
+                [
+                    "flatpak",
+                    "run",
+                    "--command=protontricks-launch",
+                    launch.PROTONTRICKS_FLATPAK_ID,
+                ],
+            )
+
+        with mock.patch("wandlinux.launch.shutil.which", return_value=None), \
+             mock.patch("wandlinux.launch.has_flatpak_protontricks", return_value=False):
+            self.assertIsNone(launch.find_protontricks_launch())
+
+        with tempfile.TemporaryDirectory() as t:
+            shim = Path(t) / "protontricks-launch"
+            shim.write_text(
+                f'#!/bin/sh\nexec flatpak run --command=protontricks-launch {launch.PROTONTRICKS_FLATPAK_ID} "$@"\n'
+            )
+            with mock.patch(
+                "wandlinux.launch.shutil.which",
+                side_effect=lambda b: str(shim) if b == "protontricks-launch" else "/usr/bin/flatpak",
+            ):
+                self.assertEqual(
+                    launch.find_protontricks_launch(),
+                    [
+                        "flatpak",
+                        "run",
+                        "--command=protontricks-launch",
+                        launch.PROTONTRICKS_FLATPAK_ID,
+                    ],
+                )
+
+    def test_flatpak_run_args_mounts_and_forwards_env(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            wandlinux_dir = root / "wandlinux"
+            wemod_dir = wandlinux_dir / "wemod-11.0"
+            wemod_dir.mkdir(parents=True)
+            exe = wemod_dir / "WeMod.exe"
+            exe.write_bytes(b"MZ")
+
+            ext_pfx = root / "sdcard/steamapps/compatdata/42/pfx"
+            ext_pfx.mkdir(parents=True)
+
+            env = {
+                "PROTON_VERSION": "Proton Experimental",
+                "SteamAppId": "42",
+                "SteamGameId": "42",
+                "WINEDLLOVERRIDES": "d3d11=b",
+                "VK_LOADER_LAYERS_DISABLE": "~all~",
+                "DISPLAY": ":0",
+                "WAYLAND_DISPLAY": "wayland-0",
+                "UNRELATED_VAR": "ignore-me",
+            }
+            args = launch.flatpak_run_args(exe, env, wine_prefix=ext_pfx)
+            self.assertIn(f"--filesystem={wandlinux_dir.resolve()}", args)
+            self.assertIn(f"--filesystem={ext_pfx.resolve().parent}", args)
+            self.assertIn("--env=PROTON_VERSION=Proton Experimental", args)
+            self.assertIn("--env=SteamAppId=42", args)
+            self.assertIn("--env=SteamGameId=42", args)
+            self.assertIn("--env=WINEDLLOVERRIDES=d3d11=b", args)
+            self.assertIn("--env=VK_LOADER_LAYERS_DISABLE=~all~", args)
+            self.assertIn("--env=DISPLAY=:0", args)
+            self.assertIn("--env=WAYLAND_DISPLAY=wayland-0", args)
+            self.assertFalse(any("UNRELATED_VAR" in a for a in args))
+
+    def test_flatpak_run_args_mounts_steam_root_and_dedups_prefix(self):
+        with tempfile.TemporaryDirectory() as t:
+            home = Path(t)
+            exe_dir = home / "plain"
+            exe_dir.mkdir()
+            exe = exe_dir / "WeMod.exe"
+            exe.write_bytes(b"MZ")
+
+            steam_root = home / ".local/share/Steam"
+            native_pfx = steam_root / "steamapps/compatdata/42/pfx"
+            native_pfx.mkdir(parents=True)
+
+            with mock.patch("wandlinux.launch.Path.home", return_value=home):
+                args_native = launch.flatpak_run_args(
+                    exe, {}, steam_root=steam_root, wine_prefix=native_pfx
+                )
+
+            self.assertEqual(
+                args_native,
+                [f"--filesystem={exe_dir.resolve()}", f"--filesystem={steam_root.resolve()}"],
+            )
+
+    def test_build_command_with_flatpak_launcher(self):
+        launcher = [
+            "flatpak",
+            "run",
+            "--command=protontricks-launch",
+            launch.PROTONTRICKS_FLATPAK_ID,
+        ]
+        fp_args = ["--filesystem=/opt/wandlinux", "--env=SteamAppId=42"]
+        cmd = launch.build_command(
+            42, Path("/opt/wandlinux/wemod/WeMod.exe"), ["--foo"], launcher=launcher, flatpak_args=fp_args
+        )
+        self.assertEqual(
+            cmd,
+            [
+                "flatpak",
+                "run",
+                "--command=protontricks-launch",
+                "--filesystem=/opt/wandlinux",
+                "--env=SteamAppId=42",
+                launch.PROTONTRICKS_FLATPAK_ID,
+                "--appid",
+                "42",
+                "/opt/wandlinux/wemod/WeMod.exe",
+                "--foo",
+                "--no-sandbox",
+            ],
+        )
+
+    def test_launch_wemod_falls_back_to_flatpak(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            wemod_dir = root / "wandlinux/wemod-11"
+            wemod_dir.mkdir(parents=True)
+            exe = wemod_dir / "WeMod.exe"
+            exe.write_bytes(b"MZ")
+            ext_pfx = root / "lib/steamapps/compatdata/42/pfx"
+            ext_pfx.mkdir(parents=True)
+            (ext_pfx.parent / "version").write_text("9.0")
+
+            def fake_which(name: str):
+                if name == "protontricks-launch":
+                    return None
+                if name == "flatpak":
+                    return "/usr/bin/flatpak"
+                return None
+
+            fake_proc = mock.Mock()
+            with mock.patch("wandlinux.launch.shutil.which", side_effect=fake_which), \
+                 mock.patch("wandlinux.launch.has_flatpak_protontricks", return_value=True), \
+                 mock.patch("wandlinux.launch.prefix.find_prefix", return_value=ext_pfx), \
+                 mock.patch("wandlinux.launch._spawn", return_value=fake_proc) as spawn_mock:
+                got = launch.launch_wemod(42, exe, ["--foo"], proton=Path("/p/Proton 9.0"))
+
+            self.assertIs(got, fake_proc)
+            cmd = spawn_mock.call_args.args[0]
+            self.assertEqual(cmd[:3], ["flatpak", "run", "--command=protontricks-launch"])
+            id_idx = cmd.index(launch.PROTONTRICKS_FLATPAK_ID)
+            self.assertIn(f"--filesystem={(root / 'wandlinux').resolve()}", cmd[:id_idx])
+            self.assertIn(f"--filesystem={ext_pfx.resolve().parent}", cmd[:id_idx])
+            self.assertIn("--env=PROTON_VERSION=Proton 9.0", cmd[:id_idx])
+            self.assertIn("--env=SteamAppId=42", cmd[:id_idx])
+            self.assertEqual(
+                cmd[id_idx + 1 :],
+                ["--appid", "42", str(exe), "--foo", "--no-sandbox"],
+            )

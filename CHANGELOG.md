@@ -4,6 +4,53 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-24
+
+### Added
+
+- Decky plugin self-updater (`decky-plugin/updater.py`, `decky-plugin/main.py`,
+  `decky-plugin/src/index.tsx`):
+  - Checks published GitHub releases (`krakerz/WandLinux`) on startup (toggleable
+    in **Updates**) and updates both the WandLinux CLI (`wandlinux-v<ver>.tar.gz`,
+    run via `install.sh` as the target user for `~/.local` installs) and the Decky
+    plugin (`wandlinux-decky-v<ver>.zip`, SHA-256 verified, archive-validated,
+    atomic swap with rollback, and a **Restart Decky** button).
+  - **Changelog** button opens a modal rendering full GitHub-Flavored Markdown
+    via `marked` (`decky-plugin/src/MarkdownBody.tsx`, pure React elements with
+    no `dangerouslySetInnerHTML`).
+- Prerequisite gating in the Decky plugin (`decky-plugin/src/index.tsx`,
+  `decky-plugin/main.py`): disables **Attach**, **Add / Update WeMod Shortcut**,
+  **Inject Launch Option**, and **Patch / Restore** when their required tools
+  are missing, shows a **Requirements missing** banner listing what's absent,
+  and keeps **Remove Launch Option**, **Copy Launch Option**, **Updates**, and
+  **Recheck Health** always enabled.
+- First-class Flatpak support for Bazzite / SteamOS (`wandlinux/launch.py`,
+  `wandlinux/prefix.py`, `decky-plugin/main.py`):
+  - Discovers Flatpak Steam (`~/.var/app/com.valvesoftware.Steam/.local/share/Steam`)
+    and falls back to `flatpak run --command=protontricks-launch
+    com.github.Matoking.protontricks` automatically when native
+    `protontricks-launch` is missing or is a bare Flatpak wrapper shim,
+    forwarding key environment variables via `--env=` and mounting resolved
+    `~/.local/share/wandlinux`, Steam root (handles Bazzite/ostree `/home` ->
+    `/var/home` symlinks), and non-default compatdata dirs via `--filesystem=`.
+  - Decky health check detects Flatpak `com.github.Matoking.protontricks` as the
+    target user and displays `Found (Flatpak)`.
+
+### Fixed
+
+- `decky-plugin/main.py`: summarize `attach_game` failures to the most
+  informative error line (skipping leading `protontricks (WARNING):` noise such
+  as `Unknown Flatpak file system permission ...`) so Steam's single-line toast
+  shows the real failure reason while keeping the full output in `stdout` and
+  `~/.local/state/wandlinux/decky-attach.log`.
+
+### Changed
+
+- `decky-plugin/README.md`: document the Flatpak `protontricks` filesystem
+  override for `~/.local/share/wandlinux` and the attach log path.
+- `scripts/package.sh`, `.github/workflows/ci-build.yml`: include
+  `decky-plugin/updater.py` and `CHANGELOG.md` in the Decky plugin zip.
+
 ## [1.0.4] - 2026-12-24
 
 ### Fixed

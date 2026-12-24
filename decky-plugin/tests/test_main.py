@@ -281,7 +281,7 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
             with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
                  mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": ""}, clear=False):
                 res = await decky_main.Plugin().get_settings()
-            self.assertEqual(res, {"ok": True, "launch_delay": 5})
+            self.assertEqual(res, {"ok": True, "launch_delay": 5, "check_updates": True})
 
     async def test_get_settings_reads_config_respecting_xdg(self):
         with tempfile.TemporaryDirectory() as d:
@@ -293,7 +293,7 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
             with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
                  mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": str(xdg)}, clear=False):
                 res = await decky_main.Plugin().get_settings()
-            self.assertEqual(res, {"ok": True, "launch_delay": 14})
+            self.assertEqual(res, {"ok": True, "launch_delay": 14, "check_updates": True})
 
     async def test_set_launch_delay_merges_clamps_and_chowns_when_root(self):
         with tempfile.TemporaryDirectory() as d:
@@ -315,3 +315,240 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
                 chown_mock.call_args_list,
                 [mock.call(cfg.parent, 1000, 1001), mock.call(cfg, 1000, 1001)],
             )
+
+    def test_summarize_attach_error_skips_flatpak_warning_noise(self):
+        out = (
+            "protontricks (WARNING): Unknown Flatpak file system permission 'xdg-run/gamescope-0', ignoring.\n"
+            "[1/4] prefix: /home/deck/.local/share/Steam/steamapps/compatdata/42/pfx (appid 42)\n"
+            "[4/4] launch: protontricks-launch --appid 42 /home/deck/.local/share/wandlinux/WeMod.exe --no-sandbox\n"
+            "error: WeMod exited immediately (code 1); check the Proton prefix and the launcher output\n"
+        )
+        self.assertEqual(
+            decky_main._summarize_attach_error(out),
+            "error: WeMod exited immediately (code 1); check the Proton prefix and the launcher output",
+        )
+
+    def test_summarize_attach_error_prefers_root_cause_over_generic_exit(self):
+        out = (
+            "protontricks (WARNING): Unknown Flatpak file system permission 'host-etc', ignoring.\n"
+            "protontricks (ERROR): Steam library folder /run/media/sd is not accessible\n"
+            "error: WeMod exited immediately (code 1); check the Proton prefix and the launcher output\n"
+        )
+        self.assertEqual(
+            decky_main._summarize_attach_error(out),
+            "protontricks (ERROR): Steam library folder /run/media/sd is not accessible",
+        )
+
+    def test_summarize_attach_error_fallback_when_only_warnings(self):
+        out = "protontricks (WARNING): Unknown Flatpak file system permission 'foo', ignoring.\n"
+        self.assertEqual(
+            decky_main._summarize_attach_error(out),
+            "protontricks (WARNING): Unknown Flatpak file system permission 'foo', ignoring.",
+        )
+
+    async def test_attach_game_summarizes_stderr_and_keeps_full_stdout(self):
+        full_log = (
+            "protontricks (WARNING): Unknown Flatpak file system permission 'foo', ignoring.\n"
+            "error: WeMod.exe not found: /tmp/WeMod.exe (run `wandlinux setup`)\n"
+        )
+
+        def fake_run(cmd, **kwargs):
+            kwargs["stdout"].write(full_log)
+            return mock.Mock(returncode=1)
+
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main, "_find_wandlinux_bin", return_value="/usr/bin/wandlinux"), \
+                 mock.patch.object(decky_main, "_running_game_display", return_value=":1"), \
+                 mock.patch.object(decky_main.subprocess, "run", side_effect=fake_run):
+                res = await decky_main.Plugin().attach_game(appid="42")
+            self.assertFalse(res["ok"])
+            self.assertEqual(
+                res["stderr"],
+                "error: WeMod.exe not found: /tmp/WeMod.exe (run `wandlinux setup`)",
+            )
+            self.assertEqual(res["stdout"], full_log.strip())
+            self.assertEqual(Path(res["log"]).read_text(), full_log)
+
+    async def test_set_check_updates_persists_setting(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": ""}, clear=False):
+                plugin = decky_main.Plugin()
+                res = await plugin.set_check_updates(False)
+                settings = await plugin.get_settings()
+            self.assertEqual(res, {"ok": True, "check_updates": False})
+            self.assertFalse(settings["check_updates"])
+
+    async def test_check_update_and_get_update_state(self):
+        fake_check = {
+            "latest": "9.9.0",
+            "decky_available": True,
+            "decky_download_url": "https://github.com/krakerz/WandLinux/releases/download/v9.9.0/wandlinux-decky-v9.9.0.zip",
+            "decky_digest": "sha256:aaa",
+            "wandlinux_available": True,
+            "wandlinux_download_url": "https://github.com/krakerz/WandLinux/releases/download/v9.9.0/wandlinux-v9.9.0.tar.gz",
+            "wandlinux_digest": "sha256:bbb",
+            "release_url": "https://github.com/krakerz/WandLinux/releases/tag/v9.9.0",
+            "release_notes": "New release",
+        }
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            local_init = home / ".local/lib/wandlinux/wandlinux/__init__.py"
+            local_init.parent.mkdir(parents=True)
+            local_init.write_text('__version__ = "1.0.0"\n')
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main._updater, "check", return_value=fake_check):
+                plugin = decky_main.Plugin()
+                res = await plugin.check_update()
+                state = await plugin.get_update_state()
+            self.assertTrue(res["ok"])
+            self.assertEqual(state["latest"], "9.9.0")
+            self.assertEqual(state["wandlinux_current"], "1.0.0")
+            self.assertTrue(state["wandlinux_can_update"])
+            self.assertTrue(state["decky_available"])
+            self.assertTrue(state["wandlinux_available"])
+            self.assertTrue(state["available"])
+            self.assertEqual(state["release_notes"], "New release")
+
+    async def test_apply_update_both_components_wandlinux_first(self):
+        order: list[str] = []
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            local_init = home / ".local/lib/wandlinux/wandlinux/__init__.py"
+            local_init.parent.mkdir(parents=True)
+            local_init.write_text('__version__ = "1.0.0"\n')
+
+            plugin = decky_main.Plugin()
+            plugin._update.update(
+                {
+                    "latest": "2.0.0",
+                    "decky_available": True,
+                    "decky_download_url": "https://github.com/krakerz/WandLinux/releases/download/v2.0.0/wandlinux-decky-v2.0.0.zip",
+                    "decky_digest": "sha256:d",
+                    "wandlinux_available": True,
+                    "wandlinux_download_url": "https://github.com/krakerz/WandLinux/releases/download/v2.0.0/wandlinux-v2.0.0.tar.gz",
+                    "wandlinux_digest": "sha256:w",
+                }
+            )
+
+            def fake_install_wand(url, uhome, run_install, digest=None):
+                order.append("wand")
+                ok, err = run_install(uhome / "install.sh")
+                assert ok, err
+
+            def fake_install_decky(url, pdir, digest=None):
+                order.append("decky")
+
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main._updater, "install_wandlinux", side_effect=fake_install_wand), \
+                 mock.patch.object(decky_main._updater, "install_decky", side_effect=fake_install_decky), \
+                 mock.patch.object(decky_main.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="")):
+                res = await plugin.apply_update()
+
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["wandlinux_updated"])
+            self.assertTrue(res["decky_updated"])
+            self.assertEqual(order, ["wand", "decky"])
+            self.assertEqual(res["installed_version"], "2.0.0")
+
+    async def test_apply_update_refuses_non_local_wandlinux_install(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            plugin = decky_main.Plugin()
+            plugin._update.update(
+                {
+                    "latest": "2.0.0",
+                    "decky_available": False,
+                    "decky_download_url": None,
+                    "decky_digest": None,
+                    "wandlinux_available": True,
+                    "wandlinux_download_url": "https://github.com/krakerz/WandLinux/releases/download/v2.0.0/wandlinux-v2.0.0.tar.gz",
+                    "wandlinux_digest": None,
+                }
+            )
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main, "_find_wandlinux_bin", return_value="/usr/local/bin/wandlinux"), \
+                 mock.patch.object(decky_main._updater, "install_wandlinux") as inst_mock:
+                res = await plugin.apply_update()
+            self.assertFalse(res["ok"])
+            self.assertFalse(res["wandlinux_updated"])
+            self.assertIn("outside", res["error"])
+            inst_mock.assert_not_called()
+
+    async def test_apply_update_wandlinux_only_and_decky_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            local_init = home / ".local/lib/wandlinux/wandlinux/__init__.py"
+            local_init.parent.mkdir(parents=True)
+            local_init.write_text('__version__ = "1.0.0"\n')
+
+            plugin = decky_main.Plugin()
+            plugin._update.update(
+                {
+                    "latest": "2.0.0",
+                    "decky_available": False,
+                    "decky_download_url": None,
+                    "wandlinux_available": True,
+                    "wandlinux_download_url": "https://example.com/w.tar.gz",
+                }
+            )
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main._updater, "install_wandlinux"):
+                res_w = await plugin.apply_update()
+            self.assertTrue(res_w["ok"])
+            self.assertTrue(res_w["wandlinux_updated"])
+            self.assertFalse(res_w["decky_updated"])
+
+            plugin._update.update(
+                {
+                    "latest": "2.0.0",
+                    "decky_available": True,
+                    "decky_download_url": "https://example.com/d.zip",
+                    "wandlinux_available": False,
+                    "wandlinux_download_url": None,
+                }
+            )
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main._updater, "install_decky"):
+                res_d = await plugin.apply_update()
+            self.assertTrue(res_d["ok"])
+            self.assertFalse(res_d["wandlinux_updated"])
+            self.assertTrue(res_d["decky_updated"])
+
+    async def test_apply_update_error_propagates(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            plugin = decky_main.Plugin()
+            plugin._update.update(
+                {
+                    "latest": "2.0.0",
+                    "decky_available": True,
+                    "decky_download_url": "https://example.com/d.zip",
+                    "wandlinux_available": False,
+                }
+            )
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main._updater, "install_decky", side_effect=decky_main._updater.UpdateError("bad zip")):
+                res = await plugin.apply_update()
+            self.assertFalse(res["ok"])
+            self.assertIn("bad zip", res["error"])
+
+    async def test_health_check_detects_flatpak_protontricks(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            fake_ok = mock.Mock(returncode=0)
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(
+                     decky_main.shutil,
+                     "which",
+                     side_effect=lambda b: "/usr/bin/flatpak" if b == "flatpak" else None,
+                 ), \
+                 mock.patch.object(decky_main.subprocess, "run", return_value=fake_ok) as run_mock:
+                res = await decky_main.Plugin().health_check()
+            self.assertEqual(res["protontricks"], "flatpak:com.github.Matoking.protontricks")
+            self.assertEqual(res["protontricks_source"], "flatpak")
+            run_mock.assert_called_once()
+            self.assertIn("com.github.Matoking.protontricks", run_mock.call_args.args[0])

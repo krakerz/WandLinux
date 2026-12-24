@@ -106,7 +106,7 @@ jobs:
           zip_name="wandlinux-decky-v$version.zip"
           stage="$RUNNER_TEMP/decky-pkg/WandLinux"
           mkdir -p "$stage"
-          cp -r decky-plugin/dist decky-plugin/plugin.json decky-plugin/package.json decky-plugin/main.py decky-plugin/README.md "$stage/"
+          cp -r decky-plugin/dist decky-plugin/plugin.json decky-plugin/package.json decky-plugin/main.py decky-plugin/updater.py CHANGELOG.md decky-plugin/README.md "$stage/"
           (cd "$RUNNER_TEMP/decky-pkg" && zip -qr "$GITHUB_WORKSPACE/$zip_name" WandLinux)
           {
             echo "file=$zip_name"

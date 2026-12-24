@@ -17,6 +17,7 @@ def steam_root_candidates() -> list[Path]:
         home / ".local/share/Steam",
         home / ".steam/steam",
         home / ".steam/root",
+        home / ".var/app/com.valvesoftware.Steam/.local/share/Steam",
     ]
 
 

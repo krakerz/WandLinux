@@ -410,3 +410,17 @@ class ProtonResolutionTests(unittest.TestCase):
             self.assertEqual(msg, "synced 1 libraries")
             vdf = pfx / "drive_c/Program Files (x86)/Steam/steamapps/libraryfolders.vdf"
             self.assertIn('"S:\\\\"', vdf.read_text())
+
+    def test_steam_root_candidates_includes_flatpak_after_native(self):
+        home = Path.home()
+        cands = prefix.steam_root_candidates()
+        flatpak = home / ".var/app/com.valvesoftware.Steam/.local/share/Steam"
+        self.assertEqual(
+            cands,
+            [
+                home / ".local/share/Steam",
+                home / ".steam/steam",
+                home / ".steam/root",
+                flatpak,
+            ],
+        )

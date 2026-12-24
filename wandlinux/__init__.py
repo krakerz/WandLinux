@@ -1,3 +1,3 @@
 """WandLinux: run genuine WeMod inside a Proton prefix with wine-mono."""
 
-__version__ = "1.0.4"
+__version__ = "1.1.0"
