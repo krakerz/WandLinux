@@ -479,3 +479,59 @@ class FlatpakLaunchTests(unittest.TestCase):
                 cmd[id_idx + 1 :],
                 ["--appid", "42", str(exe), "--foo", "--no-sandbox"],
             )
+
+    def test_launch_wemod_bypasses_flatpak_via_umu_run(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            wemod_dir = root / "wandlinux/wemod-11"
+            wemod_dir.mkdir(parents=True)
+            exe = wemod_dir / "WeMod.exe"
+            exe.write_bytes(b"MZ")
+            pfx = root / "lib/steamapps/compatdata/204360/pfx"
+            pfx.mkdir(parents=True)
+            (pfx.parent / "version").write_text("11.0-100")
+            proton = root / "lib/steamapps/common/Proton 11.0"
+            proton.mkdir(parents=True)
+
+            def fake_which(name: str):
+                if name == "protontricks-launch":
+                    return None
+                if name == "flatpak":
+                    return "/usr/bin/flatpak"
+                if name == "umu-run":
+                    return "/usr/bin/umu-run"
+                return None
+
+            fake_proc = mock.Mock()
+            with mock.patch("wandlinux.launch.shutil.which", side_effect=fake_which), \
+                 mock.patch("wandlinux.launch.has_flatpak_protontricks", return_value=True), \
+                 mock.patch("wandlinux.launch.prefix.find_prefix", return_value=pfx), \
+                 mock.patch("wandlinux.launch._spawn", return_value=fake_proc) as spawn_mock:
+                got = launch.launch_wemod(204360, exe, ["--foo"], proton=proton)
+
+            self.assertIs(got, fake_proc)
+            cmd, env, _grace = spawn_mock.call_args.args
+            self.assertEqual(cmd, ["umu-run", str(exe), "--foo", "--no-sandbox"])
+            self.assertEqual(env["WINEPREFIX"], str(pfx.parent))
+            self.assertEqual(env["PROTONPATH"], str(proton))
+            self.assertEqual(env["GAMEID"], "umu-204360")
+            self.assertEqual(env["PROTON_VERB"], "run")
+
+    def test_umu_steam_target_ignores_native_protontricks(self):
+        with tempfile.TemporaryDirectory() as t:
+            proton = Path(t) / "Proton 11.0"
+            proton.mkdir()
+            pfx = Path(t) / "compatdata/204360/pfx"
+            with mock.patch("wandlinux.launch.shutil.which", return_value="/usr/bin/umu-run"):
+                self.assertIsNone(
+                    launch.umu_steam_target(204360, pfx, proton, ["protontricks-launch"])
+                )
+                self.assertEqual(
+                    launch.umu_steam_target(
+                        204360,
+                        pfx,
+                        proton,
+                        ["flatpak", "run", "--command=protontricks-launch", launch.PROTONTRICKS_FLATPAK_ID],
+                    ),
+                    (pfx.parent, proton, "umu-204360"),
+                )

@@ -308,6 +308,24 @@ def launch_wemod_umu(
     )
 
 
+def umu_steam_target(
+    appid: str | int,
+    wine_prefix: Path | None,
+    proton: Path | None,
+    launcher: list[str] | None,
+) -> tuple[Path, Path, str | None] | None:
+    """Return ``(compat_dir, proton, gameid)`` to bypass Flatpak protontricks via ``umu-run``."""
+    if launcher is not None and launcher[0] != "flatpak":
+        return None
+    if shutil.which("umu-run") is None:
+        return None
+    if wine_prefix is None or proton is None or not proton.is_dir():
+        return None
+    compat_dir = wine_prefix.parent if wine_prefix.name == "pfx" else wine_prefix
+    gameid = f"umu-{appid}" if str(appid).isdigit() else None
+    return compat_dir, proton, gameid
+
+
 def launch_wemod(
     appid: str | int,
     wemod_exe: Path,
@@ -324,7 +342,7 @@ def launch_wemod(
     reporting success. A zero exit is accepted: some launchers detach and return.
     """
     launcher = find_protontricks_launch()
-    if launcher is None:
+    if launcher is None and shutil.which("umu-run") is None:
         raise LaunchError(
             "protontricks-launch not found on PATH or as Flatpak "
             "(install protontricks or com.github.Matoking.protontricks)"
@@ -333,20 +351,41 @@ def launch_wemod(
         raise LaunchError(f"WeMod.exe not found: {wemod_exe} (run `wandlinux setup`)")
     env = launch_env(wemod_exe)
     pfx: Path | None = None
-    if ("PROTON_VERSION" not in env and proton is None) or launcher[0] == "flatpak":
+    needs_pfx = (
+        ("PROTON_VERSION" not in env and proton is None)
+        or launcher is None
+        or launcher[0] == "flatpak"
+    )
+    if needs_pfx:
         try:
             pfx = prefix.find_prefix(str(appid), steam_root)
         except prefix.PrefixError:
             pfx = None
-    if "PROTON_VERSION" not in env:
-        if proton is None:
-            proton = prefix.resolve_proton(
-                appid=str(appid), wine_prefix=pfx, steam_root=steam_root
-            )
-        if proton is not None:
-            env["PROTON_VERSION"] = prefix.proton_display_name(
-                proton, steam_root=steam_root
-            )
+    if proton is None and (
+        "PROTON_VERSION" not in env or launcher is None or launcher[0] == "flatpak"
+    ):
+        proton = prefix.resolve_proton(
+            appid=str(appid), wine_prefix=pfx, steam_root=steam_root
+        )
+    umu_target = umu_steam_target(appid, pfx, proton, launcher)
+    if umu_target is not None:
+        return launch_wemod_umu(
+            umu_target[0],
+            umu_target[1],
+            wemod_exe,
+            extra_args,
+            gameid=umu_target[2],
+            grace_seconds=grace_seconds,
+        )
+    if launcher is None:
+        raise LaunchError(
+            "protontricks-launch not found on PATH or as Flatpak "
+            "(install protontricks or com.github.Matoking.protontricks)"
+        )
+    if "PROTON_VERSION" not in env and proton is not None:
+        env["PROTON_VERSION"] = prefix.proton_display_name(
+            proton, steam_root=steam_root
+        )
     if str(appid).isdigit():
         env.setdefault("SteamAppId", str(appid))
         env.setdefault("SteamGameId", str(appid))

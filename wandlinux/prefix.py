@@ -55,8 +55,12 @@ def library_paths(steam_root: Path) -> list[Path]:
             pass
     seen, uniq = set(), []
     for lib in libs:
-        if str(lib) not in seen:
-            seen.add(str(lib))
+        try:
+            key = str(lib.resolve())
+        except OSError:
+            key = str(lib)
+        if key not in seen:
+            seen.add(key)
             uniq.append(lib)
     return uniq
 

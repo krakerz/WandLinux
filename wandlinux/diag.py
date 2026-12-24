@@ -52,6 +52,7 @@ _PROC_KEYWORDS = (
     "gamescope",
     "steam-runtime-launch-client",
     "reaper",
+    "wineserver",
 )
 
 _ALLOWLIST_ENV = (
@@ -63,7 +64,12 @@ _ALLOWLIST_ENV = (
     "SteamAppId",
     "SteamGameId",
     "STEAM_COMPAT_APP_ID",
+    "STEAM_COMPAT_DATA_PATH",
     "PROTON_VERSION",
+    "PROTONPATH",
+    "PROTON_VERB",
+    "GAMEID",
+    "WINEPREFIX",
     "WINEDLLOVERRIDES",
     "VK_LOADER_LAYERS_DISABLE",
     "VK_LOADER_LAYERS_ALLOW",
@@ -291,6 +297,48 @@ def _list_sockets(directory: Path, prefixes: tuple[str, ...] | None = None) -> l
     return [n for n in names if n.startswith(prefixes)]
 
 
+def _list_wine_sockets(uid: int | None, tmp_dir: Path = Path("/tmp")) -> list[str]:
+    if uid is None:
+        return []
+    wine_dir = tmp_dir / f".wine-{int(uid)}"
+    return [f".wine-<uid>/{name}" for name in _list_sockets(wine_dir, ("server-",))]
+
+
+def _collect_wineservers(
+    appid: str | None = None,
+    *,
+    procs: Iterable[tuple[int, tuple[str, ...]]] | None = None,
+    read_environ: Callable[[int], dict[str, str]] | None = None,
+) -> list[dict[str, Any]]:
+    raw_procs = watch.processes() if procs is None else list(procs)
+    env_reader = read_environ or _read_proc_environ
+    out: list[dict[str, Any]] = []
+    for pid, argv in raw_procs:
+        if not argv or Path(argv[0]).name != "wineserver":
+            continue
+        env = env_reader(pid)
+        ws_appid = env.get("SteamAppId") or env.get("STEAM_COMPAT_APP_ID") or ""
+        if appid and ws_appid and ws_appid != str(appid):
+            continue
+        out.append(
+            {
+                "pid": pid,
+                "ppid": _read_proc_ppid(pid) if procs is None else None,
+                "steam_appid": ws_appid or None,
+                "wine_prefix": env.get("WINEPREFIX") or env.get("STEAM_COMPAT_DATA_PATH") or None,
+            }
+        )
+    return out
+
+
+def _launcher_mode(pt_path: str | None, pt_is_fp: bool, fp_installed: bool, umu_path: str | None) -> str:
+    if pt_path and not pt_is_fp:
+        return "native-protontricks"
+    if pt_is_fp or fp_installed:
+        return "umu-bypass-flatpak" if umu_path else "flatpak-protontricks"
+    return "umu-only" if umu_path else "missing"
+
+
 def collect_summary(
     appid: str | None = None,
     *,
@@ -317,6 +365,14 @@ def collect_summary(
     pt_script = _read_wrapper_script(pt_path) if pt_path else None
     fp_installed = launch.has_flatpak_protontricks()
     fp_perms = _flatpak_permissions() if fp_installed else None
+    umu_path = shutil.which("umu-run")
+    wineservers = _collect_wineservers(appid=appid)
+    ws_keys = [
+        (w.get("steam_appid") or "", w.get("wine_prefix") or "") for w in wineservers
+    ]
+    duplicate_ws = len(wineservers) > 1 and (
+        len(ws_keys) != len(set(ws_keys)) or bool(appid)
+    )
 
     steam_root: Path | None = None
     libraries: list[str] = []
@@ -396,7 +452,14 @@ def collect_summary(
             "flatpak_installed": fp_installed,
             "flatpak_permissions": fp_perms,
         },
-        "umu_run": shutil.which("umu-run"),
+        "umu_run": umu_path,
+        "launcher_mode": _launcher_mode(pt_path, pt_is_fp, fp_installed, umu_path),
+        "wine_sockets": _list_wine_sockets(uid),
+        "wineservers": {
+            "count": len(wineservers),
+            "duplicate_warning": duplicate_ws,
+            "instances": wineservers,
+        },
         "steam": {
             "steam_root": str(steam_root) if steam_root else None,
             "libraries": libraries,
@@ -450,8 +513,18 @@ def _format_summary_text(summary: dict[str, Any]) -> str:
         f"flatpak_installed={pt.get('flatpak_installed')})"
     )
     lines.append(f"umu-run: {summary.get('umu_run') or 'missing'}")
+    lines.append(f"Launcher mode: {summary.get('launcher_mode') or 'unknown'}")
+    ws_info = summary.get("wineservers") or {}
+    ws_suffix = " (DUPLICATE WINESERVER!)" if ws_info.get("duplicate_warning") else ""
+    lines.append(
+        f"Wineservers: {ws_info.get('count', 0)}{ws_suffix} | "
+        f"sockets: {', '.join(summary.get('wine_sockets') or []) or 'none'}"
+    )
     steam = summary.get("steam") or {}
     lines.append(f"Steam root: {steam.get('steam_root') or 'not found'}")
+    libs = steam.get("libraries") or []
+    if libs:
+        lines.append(f"Steam libraries ({len(libs)}): {', '.join(libs)}")
     sd = steam.get("shared_dir")
     if isinstance(sd, dict):
         lines.append(
@@ -718,6 +791,24 @@ def build_bundle(
             _add_bytes(tf, "wandlinux-debug/x11-windows.txt", x11_txt.encode("utf-8"))
             for name, content in sorted(logs.items()):
                 _add_bytes(tf, f"wandlinux-debug/logs/{name}", content.encode("utf-8"))
+            if appid:
+                try:
+                    pfx = prefix.find_prefix(str(appid))
+                    lib_vdf = pfx / "drive_c/Program Files (x86)/Steam/steamapps/libraryfolders.vdf"
+                    if lib_vdf.is_file():
+                        vdf_txt = anonymize_text(
+                            lib_vdf.read_text(encoding="utf-8", errors="replace"),
+                            username=username,
+                            home_dir=home,
+                            uid=uid,
+                        )
+                        _add_bytes(
+                            tf,
+                            "wandlinux-debug/prefix-libraryfolders.vdf",
+                            vdf_txt.encode("utf-8"),
+                        )
+                except (prefix.PrefixError, OSError):
+                    pass
         os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, dest)
     except Exception:
