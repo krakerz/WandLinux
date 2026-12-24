@@ -97,6 +97,32 @@ _SCRUB_PREFIXES = (
 _VK_LAYERS_DISABLE = "~all~"
 _VK_LAYERS_ALLOW = "VK_LAYER_MESA_device_select"
 
+# Steam/Bazzite exports WINEDLLOVERRIDES=dxgi=n for games; inherited by
+# watch.py -> WeMod, it causes Proton 11.0 to abort on unimplemented
+# dxgi.dll.DXGID3D10CreateDevice and crash-loops WeMod's Chromium GPU process.
+_SCRUB_DLL_OVERRIDES = frozenset({"dxgi"})
+
+
+def _strip_dll_overrides(value: str, drop: frozenset[str]) -> str:
+    """Remove DLL names in ``drop`` from a WINEDLLOVERRIDES string."""
+    kept_entries: list[str] = []
+    for entry in value.split(";"):
+        if not entry.strip():
+            continue
+        if "=" in entry:
+            names_part, mode = entry.split("=", 1)
+            kept_names = [
+                n.strip()
+                for n in names_part.split(",")
+                if n.strip() and n.strip().lower().removesuffix(".dll") not in drop
+            ]
+            if kept_names:
+                kept_entries.append(f"{','.join(kept_names)}={mode}")
+        else:
+            if entry.strip().lower().removesuffix(".dll") not in drop:
+                kept_entries.append(entry.strip())
+    return ";".join(kept_entries)
+
 
 def clean_env(env: dict[str, str] | None = None) -> dict[str, str]:
     """Copy of ``env`` isolated from Steam-runtime, Vulkan layers, and game HUD/frame-gen hooks."""
@@ -105,6 +131,12 @@ def clean_env(env: dict[str, str] | None = None) -> dict[str, str]:
         out.pop(k, None)
     for k in [k for k in out if k.startswith(_SCRUB_PREFIXES)]:
         out.pop(k, None)
+    if "WINEDLLOVERRIDES" in out:
+        cleaned = _strip_dll_overrides(out["WINEDLLOVERRIDES"], _SCRUB_DLL_OVERRIDES)
+        if cleaned:
+            out["WINEDLLOVERRIDES"] = cleaned
+        else:
+            out.pop("WINEDLLOVERRIDES", None)
     if out.get("WANDLINUX_KEEP_LAYERS") != "1":
         out["VK_LOADER_LAYERS_DISABLE"] = _VK_LAYERS_DISABLE
         out["VK_LOADER_LAYERS_ALLOW"] = _VK_LAYERS_ALLOW
