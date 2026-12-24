@@ -249,3 +249,14 @@ class UpdaterTests(unittest.TestCase):
         args, kwargs = popen_mock.call_args
         self.assertEqual(args[0], ["sh", "-c", "sleep 0.5 && systemctl restart plugin_loader"])
         self.assertTrue(kwargs["start_new_session"])
+
+    def test_install_decky_permission_error_message(self):
+        zip_data = _make_decky_zip()
+        dl_url = f"{updater.DOWNLOAD_PREFIX}v1.2.0/wandlinux-decky-v1.2.0.zip"
+        with tempfile.TemporaryDirectory() as d:
+            plugin_dir = Path(d) / "WandLinux"
+            plugin_dir.mkdir()
+            with mock.patch.object(updater, "download", return_value=zip_data), \
+                 mock.patch.object(Path, "mkdir", side_effect=PermissionError("denied")):
+                with self.assertRaisesRegex(updater.UpdateError, "Reinstall WandLinux once"):
+                    updater.install_decky(dl_url, plugin_dir)

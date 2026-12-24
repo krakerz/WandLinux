@@ -213,6 +213,13 @@ def _validate_decky_zip(zf: zipfile.ZipFile) -> None:
         )
 
 
+_PERM_HINT = (
+    "Permission denied updating the Decky plugin directory. "
+    "Reinstall WandLinux once via Decky Store, Developer 'Install Plugin from URL', "
+    "or sudo to enable in-app updates."
+)
+
+
 def install_decky(download_url: str, plugin_dir: Path, digest: str | None = None) -> None:
     if not allowed_download_url(download_url):
         raise UpdateError(f"Refusing untrusted download URL: {download_url}")
@@ -229,9 +236,12 @@ def install_decky(download_url: str, plugin_dir: Path, digest: str | None = None
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             _validate_decky_zip(zf)
             shutil.rmtree(stage, ignore_errors=True)
-            stage.mkdir(parents=True, exist_ok=True)
             try:
+                stage.mkdir(parents=True, exist_ok=True)
                 zf.extractall(stage)
+            except PermissionError as exc:
+                shutil.rmtree(stage, ignore_errors=True)
+                raise UpdateError(f"{_PERM_HINT} ({exc})") from exc
             except Exception as exc:
                 shutil.rmtree(stage, ignore_errors=True)
                 raise UpdateError(f"Extraction failed: {exc}") from exc
@@ -253,7 +263,11 @@ def install_decky(download_url: str, plugin_dir: Path, digest: str | None = None
         except Exception as exc:
             if prev.exists() and not plugin_dir.exists():
                 os.rename(prev, plugin_dir)
+            if isinstance(exc, PermissionError):
+                raise UpdateError(f"{_PERM_HINT} ({exc})") from exc
             raise UpdateError(f"Could not swap plugin directory: {exc}") from exc
+    except PermissionError as exc:
+        raise UpdateError(f"{_PERM_HINT} ({exc})") from exc
     finally:
         shutil.rmtree(stage, ignore_errors=True)
 

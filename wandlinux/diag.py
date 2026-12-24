@@ -562,40 +562,66 @@ def collect_processes(
     return anonymize_text(text, username=username, home_dir=home, uid=uid)
 
 
-def collect_x11_windows() -> str:
-    """List mapped top-level X11 windows with numeric metadata only (no titles)."""
-    if not os.environ.get("DISPLAY"):
-        return "X11 unavailable: DISPLAY is unset.\n"
-    opened = x11._open_display(None)
-    if opened is None:
-        return "X11 unavailable: could not load libX11.so.6 or open DISPLAY.\n"
-    lib, disp = opened
-    prev_handler = lib.XSetErrorHandler(x11._IGNORE_XERROR)
-    lines: list[str] = []
-    try:
-        a_pid = lib.XInternAtom(disp, b"_NET_WM_PID", 0)
-        a_steam_game = lib.XInternAtom(disp, b"STEAM_GAME", 0)
-        a_wm_state = lib.XInternAtom(disp, b"WM_STATE", 0)
-        for win in x11._top_level_windows(lib, disp):
-            attrs = x11.XWindowAttributes()
-            if not lib.XGetWindowAttributes(disp, win, ctypes.byref(attrs)):
-                continue
-            if attrs.map_state == 0:
-                continue
-            pid = x11._get_cardinal_prop(lib, disp, win, a_pid)
-            steam_game = x11._get_cardinal_prop(lib, disp, win, a_steam_game)
-            wm_state = x11._get_cardinal_prop(lib, disp, win, a_wm_state)
-            lines.append(
-                f"wid=0x{win:x} pid={pid} STEAM_GAME={steam_game} "
-                f"WM_STATE={wm_state} size={attrs.width}x{attrs.height} "
-                f"override_redirect={attrs.override_redirect}"
-            )
-    finally:
-        lib.XSetErrorHandler(prev_handler)
-        lib.XCloseDisplay(disp)
-    if not lines:
-        return "No mapped top-level X11 windows.\n"
-    return "\n".join(lines) + "\n"
+def collect_x11_windows(sockets_dir: Path = Path("/tmp/.X11-unix")) -> str:
+    """List mapped top-level X11 windows with numeric metadata and WM_CLASS (no titles)."""
+    displays: list[str] = []
+    if sockets_dir.is_dir():
+        nums: list[int] = []
+        try:
+            for entry in sockets_dir.iterdir():
+                if entry.name.startswith("X") and entry.name[1:].isdigit():
+                    nums.append(int(entry.name[1:]))
+        except OSError:
+            nums = []
+        displays = [f":{n}" for n in sorted(set(nums))]
+    if not displays:
+        env_disp = os.environ.get("DISPLAY", "")
+        if not env_disp:
+            return "X11 unavailable: DISPLAY is unset.\n"
+        displays = [env_disp]
+
+    sections: list[str] = []
+    for disp_name in displays:
+        lines = [f"=== DISPLAY={disp_name} ==="]
+        opened = x11._open_display(disp_name)
+        if opened is None:
+            lines.append("X11 unavailable: could not load libX11.so.6 or open DISPLAY.")
+            sections.append("\n".join(lines))
+            continue
+        lib, disp = opened
+        prev_handler = lib.XSetErrorHandler(x11._IGNORE_XERROR)
+        win_lines: list[str] = []
+        try:
+            a_pid = lib.XInternAtom(disp, b"_NET_WM_PID", 0)
+            a_steam_game = lib.XInternAtom(disp, b"STEAM_GAME", 0)
+            a_wm_state = lib.XInternAtom(disp, b"WM_STATE", 0)
+            a_wm_class = lib.XInternAtom(disp, b"WM_CLASS", 0)
+            for win in x11._top_level_windows(lib, disp):
+                attrs = x11.XWindowAttributes()
+                if not lib.XGetWindowAttributes(disp, win, ctypes.byref(attrs)):
+                    continue
+                if attrs.map_state == 0:
+                    continue
+                pid = x11._get_cardinal_prop(lib, disp, win, a_pid)
+                steam_game = x11._get_cardinal_prop(lib, disp, win, a_steam_game)
+                wm_state = x11._get_cardinal_prop(lib, disp, win, a_wm_state)
+                wm_class = x11._get_string_list_prop(lib, disp, win, a_wm_class)
+                wm_class_str = ",".join(wm_class) if wm_class else "None"
+                win_lines.append(
+                    f"wid=0x{win:x} pid={pid} wm_class={wm_class_str} "
+                    f"STEAM_GAME={steam_game} WM_STATE={wm_state} "
+                    f"size={attrs.width}x{attrs.height} "
+                    f"override_redirect={attrs.override_redirect}"
+                )
+        finally:
+            lib.XSetErrorHandler(prev_handler)
+            lib.XCloseDisplay(disp)
+        if not win_lines:
+            lines.append("No mapped top-level X11 windows.")
+        else:
+            lines.extend(win_lines)
+        sections.append("\n".join(lines))
+    return "\n\n".join(sections) + "\n"
 
 
 def _default_state_dir(home_dir: Path | None = None) -> Path:

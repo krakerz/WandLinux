@@ -261,8 +261,12 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
                 (compat / "pfx" / "drive_c").mkdir(parents=True, exist_ok=True)
                 return mock.Mock(returncode=0)
 
+            pw = mock.Mock(pw_gid=1001)
             with mock.patch("os.geteuid", return_value=0), \
                  mock.patch("os.getuid", return_value=0), \
+                 mock.patch("pwd.getpwnam", return_value=pw), \
+                 mock.patch("os.chown"), \
+                 mock.patch("os.fchown") as fchown_mock, \
                  mock.patch("subprocess.run", side_effect=fake_run) as run_mock:
                 ok, err = decky_main._init_proton_prefix(
                     compat, proton_dir, steam_root, "deck", home, 1000
@@ -270,6 +274,8 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertTrue(ok, err)
             self.assertEqual(err, "")
+            fchown_mock.assert_called_once()
+            self.assertEqual(fchown_mock.call_args.args[1:], (1000, 1001))
             cmd = run_mock.call_args.args[0]
             self.assertEqual(cmd[:5], ["runuser", "-u", "deck", "--", "env"])
             self.assertIn(f"STEAM_COMPAT_DATA_PATH={compat}", cmd)
@@ -349,7 +355,10 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(saved, {"existing": True, "launch_delay": 30})
             self.assertEqual(
                 chown_mock.call_args_list,
-                [mock.call(cfg.parent, 1000, 1001), mock.call(cfg, 1000, 1001)],
+                [
+                    mock.call(cfg.parent, 1000, 1001, follow_symlinks=False),
+                    mock.call(cfg, 1000, 1001, follow_symlinks=False),
+                ],
             )
 
     def test_summarize_attach_error_skips_flatpak_warning_noise(self):
@@ -696,3 +705,85 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
                 res = await decky_main.Plugin().export_diagnostics()
             self.assertFalse(res["ok"])
             self.assertEqual(res["error"], "wandlinux CLI not found")
+
+    async def test_restart_decky_requires_root(self):
+        with mock.patch("os.geteuid", return_value=1000), \
+             mock.patch.object(decky_main._updater, "restart_decky") as restart_mock:
+            res = await decky_main.Plugin().restart_decky()
+        self.assertFalse(res["ok"])
+        self.assertIn("root", res["error"])
+        restart_mock.assert_not_called()
+
+        with mock.patch("os.geteuid", return_value=0), \
+             mock.patch.object(decky_main._updater, "restart_decky") as restart_mock:
+            res_root = await decky_main.Plugin().restart_decky()
+        self.assertTrue(res_root["ok"])
+        restart_mock.assert_called_once()
+
+    def test_mkdir_as_user_and_patch_chown_when_root(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            nested = root / "a" / "b"
+            pw = mock.Mock(pw_gid=1001)
+            with mock.patch("os.geteuid", return_value=0), \
+                 mock.patch("pwd.getpwnam", return_value=pw), \
+                 mock.patch("os.chown") as chown_mock:
+                decky_main._mkdir_as_user(nested, "deck", 1000)
+            self.assertEqual(
+                chown_mock.call_args_list,
+                [
+                    mock.call(root / "a", 1000, 1001, follow_symlinks=False),
+                    mock.call(nested, 1000, 1001, follow_symlinks=False),
+                ],
+            )
+
+    async def test_prepare_prefix_chowns_created_parent_dirs_when_root(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / "home"
+            home.mkdir()
+            pfx = Path(d) / "game/pfx"
+            (pfx / "drive_c").mkdir(parents=True)
+            shared_dir = home / ".local/share/wandlinux/wemod-userdata"
+            roaming_dir = pfx / "drive_c/users/steamuser/AppData/Roaming"
+            lib_vdf = pfx / "drive_c/Program Files (x86)/Steam/steamapps/libraryfolders.vdf"
+            pw = mock.Mock(pw_gid=1001)
+
+            def fake_link(_pfx, dry_run=False, app_dir="WeMod"):
+                shared_dir.mkdir(parents=True, exist_ok=True)
+                roaming_dir.mkdir(parents=True, exist_ok=True)
+                (roaming_dir / app_dir).symlink_to(shared_dir, target_is_directory=True)
+                return "linked"
+
+            def fake_sync(_pfx, dry_run=False):
+                lib_vdf.parent.mkdir(parents=True, exist_ok=True)
+                lib_vdf.write_text('"LibraryFolders"\n{}\n', encoding="utf-8")
+                return "synced"
+
+            from wandlinux import extract, patch, prefix, userdata
+
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main, "_ensure_wandlinux_importable", return_value=True), \
+                 mock.patch.object(decky_main, "_resolve_prefix", return_value=pfx), \
+                 mock.patch.object(decky_main, "_inspect_mscorlib", return_value=None), \
+                 mock.patch.object(patch, "patch_prefix", return_value=[]), \
+                 mock.patch.object(extract, "find_shared_dir", side_effect=extract.ExtractError("none")), \
+                 mock.patch.object(userdata, "link_userdata", side_effect=fake_link), \
+                 mock.patch.object(prefix, "sync_library_folders", side_effect=fake_sync), \
+                 mock.patch.object(prefix, "proton_for_prefix", return_value=None), \
+                 mock.patch("os.geteuid", return_value=0), \
+                 mock.patch("pwd.getpwnam", return_value=pw), \
+                 mock.patch("os.chown") as chown_mock:
+                res = await decky_main.Plugin().prepare_prefix(appid="123", shared_login=True)
+
+            self.assertFalse(res["ok"])
+            chowned = {call.args[0] for call in chown_mock.call_args_list}
+            self.assertIn(home / ".local/share/wandlinux", chowned)
+            self.assertIn(shared_dir, chowned)
+            self.assertIn(roaming_dir, chowned)
+            self.assertIn(roaming_dir.parent, chowned)
+            self.assertIn(roaming_dir / "WeMod", chowned)
+            self.assertIn(lib_vdf.parent, chowned)
+            self.assertIn(lib_vdf, chowned)
+            for call in chown_mock.call_args_list:
+                self.assertEqual(call.args[1:], (1000, 1001))
+                self.assertEqual(call.kwargs, {"follow_symlinks": False})

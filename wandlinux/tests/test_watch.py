@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import signal
 import tempfile
@@ -57,6 +59,21 @@ class WatchHelpers(unittest.TestCase):
             proc(6, "/usr/bin/python3", "-m", "wandlinux.watch", "--appid", "42"),
         ]
         self.assertEqual(watch.wemod_pids(WEMOD_EXE, procs), [1, 2, 3])
+
+    def test_wemod_pids_matches_symlinked_parent_dir(self):
+        with tempfile.TemporaryDirectory() as d:
+            real_dir = Path(d) / "var" / "home" / "u" / "wandlinux"
+            real_dir.mkdir(parents=True)
+            link_home = Path(d) / "home" / "u"
+            link_home.parent.mkdir(parents=True)
+            link_home.symlink_to(Path(d) / "var" / "home" / "u")
+            exe_via_link = link_home / "wandlinux" / "WeMod.exe"
+            procs = [
+                proc(10, str(real_dir / "WeMod.exe")),
+                proc(11, str(exe_via_link)),
+                proc(12, "/other/dir/WeMod.exe"),
+            ]
+            self.assertEqual(watch.wemod_pids(exe_via_link, procs), [10, 11])
 
     def test_wemod_pids_ignores_watcher_itself(self):
         procs = [
@@ -292,6 +309,52 @@ class WatchLoop(unittest.TestCase):
         )
         self.assertEqual(rc, 0)
         self.assertEqual(sync_calls, [(42, [200]), (42, [200]), (42, [])])
+
+    def test_logs_detection_tagging_and_missed_without_spam(self):
+        game = proc(100, GAME_EXE)
+        wemod = proc(200, r"Z:\opt\wemod\WeMod.exe")
+        script = iter([[game, wemod]] * 6 + [[game]])
+        buf = io.StringIO()
+        sync_results = iter([(0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 1)])
+
+        with mock.patch.dict("os.environ", {"DISPLAY": ":1"}, clear=False), \
+             contextlib.redirect_stdout(buf):
+            rc = watch.watch(
+                42,
+                WEMOD_EXE,
+                marker="steamapps/common/dave the diver",
+                procs=lambda: next(script),
+                kill=mock.Mock(),
+                sleep=lambda _s: None,
+                clock=lambda: 0.0,
+                x11_sync=lambda _appid, _pids: next(sync_results),
+            )
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        self.assertEqual(out.count("WeMod detected"), 1)
+        self.assertIn("DISPLAY=:1", out)
+        self.assertEqual(out.count("no WeMod window tagged yet"), 1)
+        self.assertEqual(out.count("restored 1 IconicState game window(s) for 42"), 1)
+
+        buf2 = io.StringIO()
+        script2 = iter([[game, wemod], [game, wemod], [game]])
+        sync_results2 = iter([(2, 0), (0, 0), (0, 0)])
+        with mock.patch.dict("os.environ", {"DISPLAY": ":1"}, clear=False), \
+             contextlib.redirect_stdout(buf2):
+            rc2 = watch.watch(
+                42,
+                WEMOD_EXE,
+                marker="steamapps/common/dave the diver",
+                procs=lambda: next(script2),
+                kill=mock.Mock(),
+                sleep=lambda _s: None,
+                clock=lambda: 0.0,
+                x11_sync=lambda _appid, _pids: next(sync_results2),
+            )
+        self.assertEqual(rc2, 0)
+        out2 = buf2.getvalue()
+        self.assertEqual(out2.count("tagged 2 WeMod window(s) for 42 (DISPLAY=:1)"), 1)
+        self.assertNotIn("no WeMod window tagged yet", out2)
 
 
 class SpawnWatcher(unittest.TestCase):
