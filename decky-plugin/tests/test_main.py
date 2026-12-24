@@ -261,8 +261,12 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
                 (compat / "pfx" / "drive_c").mkdir(parents=True, exist_ok=True)
                 return mock.Mock(returncode=0)
 
+            pw = mock.Mock(pw_gid=1001)
             with mock.patch("os.geteuid", return_value=0), \
                  mock.patch("os.getuid", return_value=0), \
+                 mock.patch("pwd.getpwnam", return_value=pw), \
+                 mock.patch("os.chown"), \
+                 mock.patch("os.fchown") as fchown_mock, \
                  mock.patch("subprocess.run", side_effect=fake_run) as run_mock:
                 ok, err = decky_main._init_proton_prefix(
                     compat, proton_dir, steam_root, "deck", home, 1000
@@ -270,6 +274,8 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertTrue(ok, err)
             self.assertEqual(err, "")
+            fchown_mock.assert_called_once()
+            self.assertEqual(fchown_mock.call_args.args[1:], (1000, 1001))
             cmd = run_mock.call_args.args[0]
             self.assertEqual(cmd[:5], ["runuser", "-u", "deck", "--", "env"])
             self.assertIn(f"STEAM_COMPAT_DATA_PATH={compat}", cmd)
