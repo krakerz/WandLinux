@@ -2,14 +2,17 @@ import React, { useCallback, useEffect, useState } from "react";
 import { callable, definePlugin, toaster } from "@decky/api";
 import {
   ButtonItem,
+  ConfirmModal,
   Field,
   PanelSection,
   PanelSectionRow,
   Router,
+  showModal,
   SliderField,
   ToggleField,
 } from "@decky/ui";
 import { FaCheckCircle, FaExclamationTriangle } from "react-icons/fa";
+import { MarkdownBody } from "./MarkdownBody";
 import {
   buildInjectedLaunchOption,
   buildWeModShortcutLaunchOptions,
@@ -51,6 +54,7 @@ interface HealthStatus {
     error: string | null;
   };
   protontricks: string | null;
+  protontricks_source?: "native" | "flatpak" | null;
   umu_run: string | null;
   steam_root: string | null;
 }
@@ -61,6 +65,23 @@ interface ActionResult {
   stdout?: string;
   stderr?: string;
   mscorlib?: MscorlibStatus;
+}
+
+interface UpdateState {
+  decky_current: string | null;
+  wandlinux_current: string | null;
+  wandlinux_can_update: boolean;
+  latest: string | null;
+  decky_available: boolean;
+  wandlinux_available: boolean;
+  available: boolean;
+  installed_decky_version: string | null;
+  installed_wandlinux_version: string | null;
+  error: string | null;
+  check_updates: boolean;
+  release_url: string | null;
+  release_notes: string | null;
+  release_notes_version: string | null;
 }
 
 const healthCheck = callable<[], HealthStatus>("health_check");
@@ -87,6 +108,21 @@ const getLaunchOption = callable<[], { command: string }>("get_launch_option");
 const copyToClipboard = callable<[string], { ok: boolean; method?: string; error?: string }>("copy_to_clipboard");
 const getSettings = callable<[], { ok: boolean; launch_delay?: number; error?: string }>("get_settings");
 const setLaunchDelay = callable<[number], { ok: boolean; launch_delay?: number; error?: string }>("set_launch_delay");
+const getUpdateState = callable<[], UpdateState>("get_update_state");
+const checkUpdate = callable<[boolean], { ok: boolean; error?: string | null; update?: UpdateState }>("check_update");
+const applyUpdate = callable<
+  [],
+  {
+    ok: boolean;
+    error?: string | null;
+    decky_updated?: boolean;
+    wandlinux_updated?: boolean;
+    installed_version?: string | null;
+    update?: UpdateState;
+  }
+>("apply_update");
+const restartDecky = callable<[], { ok: boolean }>("restart_decky");
+const setCheckUpdates = callable<[boolean], { ok: boolean; check_updates?: boolean; error?: string }>("set_check_updates");
 
 declare const SteamClient: {
   Apps?: {
@@ -207,6 +243,8 @@ function Content() {
   const [autoQuit, setAutoQuit] = useState<boolean>(true);
   const [launchDelay, setLaunchDelayState] = useState<number>(5);
   const [busy, setBusy] = useState<boolean>(false);
+  const [updateState, setUpdateState] = useState<UpdateState | null>(null);
+  const [updateBusy, setUpdateBusy] = useState<"checking" | "updating" | "restarting" | null>(null);
   const [existingLaunchOpts, setExistingLaunchOpts] = useState<string>("");
   const [fallbackMscorlib, setFallbackMscorlib] = useState<MscorlibStatus | null>(null);
 
@@ -221,16 +259,18 @@ function Content() {
 
   const refresh = useCallback(async () => {
     try {
-      const [h, g, l, s] = await Promise.all([
+      const [h, g, l, s, u] = await Promise.all([
         healthCheck(),
         getRunningGames(),
         getLaunchOption(),
         getSettings(),
+        getUpdateState().catch(() => null),
       ]);
       setHealth(h);
       setGames(g);
       if (l?.command) setLaunchCmd(l.command);
       if (typeof s?.launch_delay === "number") setLaunchDelayState(s.launch_delay);
+      if (u) setUpdateState(u);
 
       const curMain = Router.MainRunningApp;
       const curMainId = isWemodApp(curMain) ? "" : (curMain?.appid ? String(curMain.appid) : "");
@@ -464,10 +504,168 @@ function Content() {
 
   const isInjected = hasInjectedLaunchOption(existingLaunchOpts);
   const canTarget = Boolean(activeAppId || activeGame?.prefix);
+  const wandlinuxReady = Boolean(health?.wandlinux.ok);
+  const wemodReady = Boolean(health?.wemod.ok && health?.wemod.supported);
+  const hasProtontricks = Boolean(health?.protontricks);
+  const hasUmu = Boolean(health?.umu_run);
+  const activeIsUmu = activeGame?.kind === "umu";
+  const canAttach =
+    canTarget && wandlinuxReady && wemodReady && (activeIsUmu ? hasUmu : hasProtontricks);
+  const canShortcut = wandlinuxReady && Boolean(health?.wemod.ok);
+  const canInjectLaunch = wandlinuxReady && wemodReady && hasProtontricks;
+  const canPatch = canTarget && wandlinuxReady;
+  const missingReqs: string[] = [];
+  if (health) {
+    if (!wandlinuxReady) missingReqs.push("WandLinux (install via Updates)");
+    if (!health.wemod.ok) missingReqs.push("WeMod 11.6 build");
+    else if (!health.wemod.supported) missingReqs.push("WeMod 11.6 (12.x unsupported)");
+    if (!hasProtontricks) missingReqs.push("protontricks (native or Flatpak)");
+  }
+
+  const updateComponentSuffix =
+    updateState?.decky_available && updateState?.wandlinux_available
+      ? " (Decky & WandLinux)"
+      : updateState?.decky_available
+      ? " (Decky)"
+      : updateState?.wandlinux_available
+      ? " (WandLinux)"
+      : "";
+
+  const updateButtonSuffix =
+    updateState?.decky_available && updateState?.wandlinux_available
+      ? ""
+      : updateState?.decky_available
+      ? " (Decky)"
+      : updateState?.wandlinux_available
+      ? " (WandLinux)"
+      : "";
+
+  const updateDesc = (() => {
+    if (!updateState) {
+      return `Decky v${health?.plugin_version ?? "?"} · WandLinux ${
+        health?.wandlinux.version ? `v${health.wandlinux.version}` : "not installed"
+      }`;
+    }
+    let desc: string;
+    if (updateState.installed_decky_version) {
+      desc = `v${updateState.installed_decky_version} installed — restart Decky to finish`;
+    } else if (updateState.available && updateState.latest) {
+      desc = `Update v${updateState.latest} available${updateComponentSuffix}`;
+    } else if (updateState.error) {
+      desc = updateState.error;
+    } else if (updateState.latest) {
+      const deckyPart = updateState.decky_current ? `v${updateState.decky_current}` : "?";
+      const wlPart = updateState.wandlinux_current
+        ? ` / WandLinux v${updateState.wandlinux_current}`
+        : "";
+      desc = `Up to date (${deckyPart}${wlPart})`;
+    } else {
+      desc = `Decky v${updateState.decky_current ?? "?"} · WandLinux ${
+        updateState.wandlinux_current ? `v${updateState.wandlinux_current}` : "not installed"
+      }`;
+    }
+    if (updateState.available && !updateState.wandlinux_can_update && updateState.wandlinux_current) {
+      desc += " · WandLinux managed externally";
+    }
+    return desc;
+  })();
+
+  const handleCheckUpdate = async () => {
+    setUpdateBusy("checking");
+    try {
+      const res = await checkUpdate(false);
+      if (res?.update) setUpdateState(res.update);
+      else {
+        const latestState = await getUpdateState().catch(() => null);
+        if (latestState) setUpdateState(latestState);
+      }
+      if (!res?.ok) {
+        notify("WandLinux", res?.error || "Update check failed.");
+      } else if (res.update?.available && res.update.latest) {
+        notify("WandLinux", `Update v${res.update.latest} available`);
+      } else {
+        notify("WandLinux", "Already up to date");
+      }
+    } catch (e) {
+      notify("WandLinux", `Update check failed: ${String(e)}`);
+    } finally {
+      setUpdateBusy(null);
+    }
+  };
+
+  const handleApplyUpdate = async () => {
+    setUpdateBusy("updating");
+    try {
+      const res = await applyUpdate();
+      if (res?.update) setUpdateState(res.update);
+      if (!res?.ok) {
+        notify("WandLinux", res?.error || "Update failed.");
+      } else {
+        const ver = res.installed_version ?? updateState?.latest ?? "";
+        if (res.decky_updated && res.wandlinux_updated) {
+          notify("WandLinux", `Updated Decky & WandLinux to v${ver}. Restart Decky to finish.`);
+        } else if (res.decky_updated) {
+          notify("WandLinux", `Updated Decky to v${ver}. Restart Decky to finish.`);
+        } else if (res.wandlinux_updated) {
+          notify("WandLinux", `Updated WandLinux to v${ver}.`);
+        } else {
+          notify("WandLinux", ver ? `Updated to v${ver}.` : "Update complete.");
+        }
+      }
+      await refresh();
+    } catch (e) {
+      notify("WandLinux", `Update failed: ${String(e)}`);
+    } finally {
+      setUpdateBusy(null);
+    }
+  };
+
+  const handleRestartDecky = async () => {
+    setUpdateBusy("restarting");
+    try {
+      const res = await restartDecky();
+      if (res?.ok) {
+        notify("WandLinux", "Restarting Decky Loader...");
+      } else {
+        notify("WandLinux", "Failed to restart Decky Loader.");
+      }
+    } catch (e) {
+      notify("WandLinux", `Restart failed: ${String(e)}`);
+    } finally {
+      setUpdateBusy(null);
+    }
+  };
+
+  const handleToggleCheckUpdates = async (value: boolean) => {
+    setUpdateState((prev) => (prev ? { ...prev, check_updates: value } : prev));
+    try {
+      const res = await setCheckUpdates(value);
+      if (!res?.ok) {
+        notify("WandLinux", res?.error || "Failed to save update setting.");
+      }
+      const next = await getUpdateState().catch(() => null);
+      if (next) setUpdateState(next);
+    } catch (e) {
+      notify("WandLinux", `Failed to save update setting: ${String(e)}`);
+    }
+  };
 
   return (
     <>
       <PanelSection title="Running Game">
+        {missingReqs.length > 0 && (
+          <PanelSectionRow>
+            <Field
+              label={
+                <span style={{ display: "inline-flex", alignItems: "center" }}>
+                  <StatusIcon ok={false} />
+                  Requirements missing
+                </span>
+              }
+              description={missingReqs.join(" · ")}
+            />
+          </PanelSectionRow>
+        )}
         <PanelSectionRow>
           <Field label="Target" description={activeAppId ? `AppID ${activeAppId}` : activeGame?.prefix || "Launch a game to attach"}>
             {activeName}
@@ -495,12 +693,12 @@ function Content() {
           </PanelSectionRow>
         )}
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy || !canTarget} onClick={handleAttach}>
+          <ButtonItem layout="below" disabled={busy || !canAttach} onClick={handleAttach}>
             {busy ? "Working…" : "Attach WeMod (2nd Window)"}
           </ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy || !health?.wemod.ok} onClick={handleUpdateWeModShortcut}>
+          <ButtonItem layout="below" disabled={busy || !canShortcut} onClick={handleUpdateWeModShortcut}>
             Add / Update WeMod Shortcut
           </ButtonItem>
         </PanelSectionRow>
@@ -522,7 +720,7 @@ function Content() {
           <PanelSectionRow>
             <ButtonItem
               layout="below"
-              disabled={busy}
+              disabled={busy || (!isInjected && !canInjectLaunch)}
               onClick={isInjected ? handleRemoveLaunchOption : handleInjectLaunchOption}
             >
               {isInjected ? "Remove Launch Option from Game" : "Inject Launch Option into Game"}
@@ -554,14 +752,14 @@ function Content() {
 
       <PanelSection title="mscorlib.dll Patch">
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy || !canTarget} onClick={() => handlePatch(false)}>
+          <ButtonItem layout="below" disabled={busy || !canPatch} onClick={() => handlePatch(false)}>
             Patch mscorlib.dll
           </ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
           <ButtonItem
             layout="below"
-            disabled={busy || !canTarget || (mscorlib ? !mscorlib.has_backup : false)}
+            disabled={busy || !canPatch || (mscorlib ? !mscorlib.has_backup : false)}
             onClick={() => handlePatch(true)}
           >
             Restore Original mscorlib.dll
@@ -597,7 +795,11 @@ function Content() {
           <Field label="protontricks-launch">
             <span style={{ display: "inline-flex", alignItems: "center" }}>
               <StatusIcon ok={Boolean(health?.protontricks)} />
-              {health?.protontricks ? "Found" : "Missing"}
+              {health?.protontricks
+                ? health.protontricks_source === "flatpak"
+                  ? "Found (Flatpak)"
+                  : "Found"
+                : "Missing"}
             </span>
           </Field>
         </PanelSectionRow>
@@ -609,6 +811,73 @@ function Content() {
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={busy} onClick={() => void refresh()}>
             Recheck Health & Running Games
+          </ButtonItem>
+        </PanelSectionRow>
+      </PanelSection>
+
+      <PanelSection title="Updates">
+        <PanelSectionRow>
+          <Field label="Version" description={updateDesc} />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label="Check for updates on startup"
+            checked={updateState?.check_updates ?? true}
+            onChange={(v) => void handleToggleCheckUpdates(v)}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          {updateState?.installed_decky_version ? (
+            <ButtonItem
+              layout="below"
+              disabled={updateBusy !== null}
+              onClick={() => void handleRestartDecky()}
+            >
+              {updateBusy === "restarting" ? "Restarting Decky..." : "Restart Decky"}
+            </ButtonItem>
+          ) : updateState?.available && updateState?.latest ? (
+            <ButtonItem
+              layout="below"
+              disabled={updateBusy !== null}
+              onClick={() => void handleApplyUpdate()}
+            >
+              {updateBusy === "updating"
+                ? `Updating to v${updateState.latest}...`
+                : `Update to v${updateState.latest}${updateButtonSuffix}`}
+            </ButtonItem>
+          ) : (
+            <ButtonItem
+              layout="below"
+              disabled={updateBusy !== null}
+              onClick={() => void handleCheckUpdate()}
+            >
+              {updateBusy === "checking" ? "Checking..." : "Check for updates"}
+            </ButtonItem>
+          )}
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            onClick={() =>
+              showModal(
+                <ConfirmModal
+                  bAlertDialog
+                  strTitle={`Changelog — v${updateState?.release_notes_version ?? updateState?.decky_current ?? ""}`}
+                  strOKButtonText="Close"
+                  strDescription={
+                    updateState?.release_notes ? (
+                      <MarkdownBody text={updateState.release_notes} />
+                    ) : (
+                      <div style={{ fontSize: 13 }}>
+                        No changelog available. Check for updates to fetch the latest release notes.
+                      </div>
+                    )
+                  }
+                />
+              )
+            }
+          >
+            Changelog
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>

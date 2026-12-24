@@ -1,6 +1,6 @@
 {
   "name": "wandlinux-decky",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "description": "Decky Loader plugin for WandLinux",
   "type": "module",
   "scripts": {
@@ -11,6 +11,7 @@
   "dependencies": {
     "@decky/api": "^1.0.0",
     "@decky/ui": "^4.1.0",
+    "marked": "^18.4.4",
     "react-icons": "^5.0.0"
   },
   "devDependencies": {

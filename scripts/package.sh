@@ -60,6 +60,7 @@ if [ -z "$ONLY" ] || [ "$ONLY" = "decky" ]; then
   mkdir -p "$d"
   cp -r "$ROOT/decky-plugin/dist" "$ROOT/decky-plugin/plugin.json" \
     "$ROOT/decky-plugin/package.json" "$ROOT/decky-plugin/main.py" \
+    "$ROOT/decky-plugin/updater.py" "$ROOT/CHANGELOG.md" \
     "$ROOT/decky-plugin/README.md" "$d/"
   z="$OUT/wandlinux-decky-v$VERSION.zip"
   rm -f "$z"

@@ -9,6 +9,9 @@ Bridges the Quick Access Menu frontend to the WandLinux Python package/CLI:
 
 from __future__ import annotations
 
+import asyncio
+import importlib
+import importlib.util
 import json
 import math
 import os
@@ -20,6 +23,23 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+_PLUGIN_DIR = Path(__file__).resolve().parent
+
+
+def _load_updater():
+    spec = importlib.util.spec_from_file_location(
+        "wandlinux_decky_updater", _PLUGIN_DIR / "updater.py"
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not load updater from {_PLUGIN_DIR / 'updater.py'}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["wandlinux_decky_updater"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_updater = _load_updater()
 
 try:
     import decky  # type: ignore[import-not-found]
@@ -188,6 +208,54 @@ def _as_user_cmd(user: str, uid: int, cmd: list[str], env: dict[str, str]) -> li
     return cmd
 
 
+_ATTACH_NOISE_PREFIXES = (
+    "protontricks (warning):",
+    "pressure-vessel-wrap",
+    "fontconfig error:",
+    "[1/4]",
+    "[2/4]",
+    "[3/4]",
+    "[4/4]",
+    "mscorlib [",
+    "shared login:",
+    "window bounds:",
+    "steam libraries:",
+    "auto-quit:",
+    "umu:",
+)
+
+_SPECIFIC_ERROR_RE = re.compile(
+    r"(?:^protontricks \(error\):|^\w*error:|wine client error:|permission denied|not found|no such file|cannot find)",
+    re.IGNORECASE,
+)
+
+
+def _summarize_attach_error(output: str) -> str:
+    """Pick the most informative error line for Steam's single-line toast."""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    specific = next(
+        (
+            line
+            for line in reversed(lines)
+            if not line.lower().startswith("error: wemod exited immediately")
+            and not line.lower().startswith(_ATTACH_NOISE_PREFIXES)
+            and _SPECIFIC_ERROR_RE.search(line)
+        ),
+        None,
+    )
+    if specific:
+        return specific
+    error_lines = [line for line in lines if line.lower().startswith("error:")]
+    if error_lines:
+        return error_lines[-1]
+    meaningful = [
+        line for line in lines if not line.lower().startswith(_ATTACH_NOISE_PREFIXES)
+    ]
+    return meaningful[-1] if meaningful else lines[-1]
+
+
 def _user_env(user_home: Path, uid: int) -> dict[str, str]:
     """Environment dict pointing HOME/XDG/display vars at the real user session."""
     env = os.environ.copy()
@@ -348,10 +416,106 @@ def _resolve_prefix(appid: str = "", prefix_path: str = "", steam_root: Path | N
     raise prefix.PrefixError("appid or prefix_path is required")
 
 
+_WAND_VERSION_RE = re.compile(r'^__version__\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
+
+
+def _read_installed_wandlinux_version(user_home: Path) -> str | None:
+    init_file = user_home / ".local/lib/wandlinux/wandlinux/__init__.py"
+    if init_file.is_file():
+        try:
+            text = init_file.read_text(encoding="utf-8", errors="replace")
+            m = _WAND_VERSION_RE.search(text)
+            if m:
+                return m.group(1).strip()
+        except OSError:
+            pass
+    if _ensure_wandlinux_importable(user_home):
+        try:
+            import wandlinux
+
+            ver = getattr(wandlinux, "__version__", None)
+            return str(ver) if ver else None
+        except ImportError:
+            return None
+    return None
+
+
+def _wandlinux_install_info(user_home: Path) -> tuple[str | None, bool]:
+    local_init = user_home / ".local/lib/wandlinux/wandlinux/__init__.py"
+    bin_path = _find_wandlinux_bin(user_home)
+    can_update = local_init.is_file() or bin_path is None
+    return _read_installed_wandlinux_version(user_home), can_update
+
+
+def _config_path(user_home: Path, uid: int) -> Path:
+    env = _user_env(user_home, uid)
+    xdg_cfg = env.get("XDG_CONFIG_HOME")
+    base = Path(xdg_cfg).expanduser() if xdg_cfg else user_home / ".config"
+    return base / "wandlinux" / "config.json"
+
+
+def _read_config(user_home: Path, uid: int) -> dict[str, Any]:
+    cfg = _config_path(user_home, uid)
+    if not cfg.is_file():
+        return {}
+    try:
+        data = json.loads(cfg.read_text(encoding="utf-8", errors="replace"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _write_config(user: str, user_home: Path, uid: int, data: dict[str, Any]) -> None:
+    cfg = _config_path(user_home, uid)
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    if os.geteuid() == 0:
+        gid = uid
+        if user:
+            try:
+                gid = pwd.getpwnam(user).pw_gid
+            except KeyError:
+                pass
+        os.chown(cfg.parent, uid, gid)
+        os.chown(cfg, uid, gid)
+
+
+def _chown_tree(root: Path, uid: int, gid: int) -> None:
+    for dirpath, dirnames, filenames in os.walk(root):
+        os.chown(dirpath, uid, gid)
+        for name in dirnames:
+            os.chown(os.path.join(dirpath, name), uid, gid)
+        for name in filenames:
+            os.chown(os.path.join(dirpath, name), uid, gid)
+
+
 class Plugin:
+    def __init__(self) -> None:
+        self._update: dict[str, Any] = {
+            "latest": None,
+            "decky_available": False,
+            "decky_download_url": None,
+            "decky_digest": None,
+            "wandlinux_available": False,
+            "wandlinux_download_url": None,
+            "wandlinux_digest": None,
+            "installed_decky_version": None,
+            "installed_wandlinux_version": None,
+            "error": None,
+            "release_url": None,
+            "release_notes": None,
+        }
+        self._local_notes_ver, self._local_notes = _updater.local_changelog(_PLUGIN_DIR)
+
     async def _main(self):
-        _, user_home, _ = _target_user()
+        _, user_home, uid = _target_user()
         _ensure_wandlinux_importable(user_home)
+        _updater.clean_up_previous(_PLUGIN_DIR, user_home)
+        cfg = _read_config(user_home, uid)
+        raw_check = cfg.get("check_updates")
+        check_enabled = raw_check if isinstance(raw_check, bool) else True
+        if check_enabled:
+            asyncio.create_task(asyncio.to_thread(self._check_update_sync, True))
         if decky:
             decky.logger.info("WandLinux Decky plugin loaded")
 
@@ -419,6 +583,26 @@ class Plugin:
             if (user_home / ".local/bin/protontricks-launch").is_file()
             else None
         )
+        protontricks_source: str | None = "native" if protontricks else None
+        if not protontricks and shutil.which("flatpak"):
+            fp_env = _user_env(user_home, uid)
+            fp_cmd = _as_user_cmd(
+                user, uid, ["flatpak", "info", "com.github.Matoking.protontricks"], fp_env
+            )
+            try:
+                fp_res = subprocess.run(
+                    fp_cmd,
+                    env=fp_env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                )
+                if fp_res.returncode == 0:
+                    protontricks = "flatpak:com.github.Matoking.protontricks"
+                    protontricks_source = "flatpak"
+            except (OSError, subprocess.SubprocessError):
+                pass
         umu_run = shutil.which("umu-run") or (
             str(user_home / ".local/bin/umu-run")
             if (user_home / ".local/bin/umu-run").is_file()
@@ -433,11 +617,12 @@ class Plugin:
             "standalone_prefix": str(user_home / ".local/share/wandlinux/prefix"),
             "wandlinux": {
                 "ok": importable,
-                "version": wand_version,
+                "version": _read_installed_wandlinux_version(user_home) or wand_version,
                 "bin": bin_path,
             },
             "wemod": wemod_info,
             "protontricks": protontricks,
+            "protontricks_source": protontricks_source,
             "umu_run": umu_run,
             "steam_root": steam_root,
         }
@@ -588,7 +773,7 @@ class Plugin:
                 "ok": proc.returncode == 0,
                 "returncode": proc.returncode,
                 "stdout": output,
-                "stderr": "" if proc.returncode == 0 else output,
+                "stderr": "" if proc.returncode == 0 else _summarize_attach_error(output),
                 "log": str(log_path),
             }
         except Exception as e:  # noqa: BLE001
@@ -725,30 +910,18 @@ class Plugin:
 
     async def get_settings(self) -> dict[str, Any]:
         _, user_home, uid = _target_user()
-        env = _user_env(user_home, uid)
-        xdg_cfg = env.get("XDG_CONFIG_HOME")
-        base = Path(xdg_cfg).expanduser() if xdg_cfg else user_home / ".config"
-        cfg = base / "wandlinux" / "config.json"
+        data = _read_config(user_home, uid)
         delay: int | float = 5
-        if cfg.is_file():
-            try:
-                data = json.loads(cfg.read_text(encoding="utf-8", errors="replace"))
-            except (OSError, json.JSONDecodeError):
-                data = None
-            if isinstance(data, dict):
-                raw = data.get("launch_delay")
-                if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw):
-                    clamped = max(0.0, min(60.0, float(raw)))
-                    delay = int(clamped) if clamped.is_integer() else clamped
-        return {"ok": True, "launch_delay": delay}
+        raw = data.get("launch_delay")
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw):
+            clamped = max(0.0, min(60.0, float(raw)))
+            delay = int(clamped) if clamped.is_integer() else clamped
+        raw_check = data.get("check_updates")
+        check_updates = raw_check if isinstance(raw_check, bool) else True
+        return {"ok": True, "launch_delay": delay, "check_updates": check_updates}
 
     async def set_launch_delay(self, seconds: float = 5) -> dict[str, Any]:
         user, user_home, uid = _target_user()
-        env = _user_env(user_home, uid)
-        xdg_cfg = env.get("XDG_CONFIG_HOME")
-        base = Path(xdg_cfg).expanduser() if xdg_cfg else user_home / ".config"
-        cfg = base / "wandlinux" / "config.json"
-
         try:
             raw_val = float(seconds)
         except (TypeError, ValueError):
@@ -758,31 +931,192 @@ class Plugin:
         clamped = max(0.0, min(30.0, raw_val))
         val: int | float = int(clamped) if clamped.is_integer() else clamped
 
-        data: dict[str, Any] = {}
-        if cfg.is_file():
-            try:
-                existing = json.loads(cfg.read_text(encoding="utf-8", errors="replace"))
-                if isinstance(existing, dict):
-                    data = existing
-            except (OSError, json.JSONDecodeError):
-                pass
+        data = _read_config(user_home, uid)
         data["launch_delay"] = val
 
         try:
-            cfg.parent.mkdir(parents=True, exist_ok=True)
-            cfg.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-            if os.geteuid() == 0:
-                gid = uid
-                if user:
-                    try:
-                        gid = pwd.getpwnam(user).pw_gid
-                    except KeyError:
-                        pass
-                os.chown(cfg.parent, uid, gid)
-                os.chown(cfg, uid, gid)
+            _write_config(user, user_home, uid, data)
         except OSError as e:
             return {"ok": False, "error": str(e)}
         return {"ok": True, "launch_delay": val}
+
+    async def set_check_updates(self, enabled: bool = True) -> dict[str, Any]:
+        user, user_home, uid = _target_user()
+        val = bool(enabled)
+        data = _read_config(user_home, uid)
+        data["check_updates"] = val
+        try:
+            _write_config(user, user_home, uid, data)
+        except OSError as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True, "check_updates": val}
+
+    def _update_state(self, user_home: Path, uid: int | None = None) -> dict[str, Any]:
+        if uid is None:
+            uid = _target_user()[2]
+        wand_ver, can_update = _wandlinux_install_info(user_home)
+        cfg = _read_config(user_home, uid)
+        raw_check = cfg.get("check_updates")
+        check_updates = raw_check if isinstance(raw_check, bool) else True
+        u = self._update
+        notes = u["release_notes"]
+        decky_avail = bool(u["decky_available"])
+        wand_avail = bool(u["wandlinux_available"] and can_update)
+        return {
+            "decky_current": _plugin_version(),
+            "wandlinux_current": wand_ver,
+            "wandlinux_can_update": can_update,
+            "latest": u["latest"],
+            "decky_available": decky_avail,
+            "wandlinux_available": wand_avail,
+            "available": bool(decky_avail or wand_avail),
+            "installed_decky_version": u["installed_decky_version"],
+            "installed_wandlinux_version": u["installed_wandlinux_version"],
+            "error": u["error"],
+            "check_updates": check_updates,
+            "release_url": u["release_url"],
+            "release_notes": notes or self._local_notes,
+            "release_notes_version": (u["latest"] if notes else self._local_notes_ver)
+            or _plugin_version(),
+        }
+
+    def _check_update_sync(self, silent: bool = False) -> tuple[bool, str | None]:
+        _, user_home, _ = _target_user()
+        wand_ver, _ = _wandlinux_install_info(user_home)
+        try:
+            res = _updater.check(_plugin_version(), wand_ver)
+        except Exception as exc:  # noqa: BLE001
+            err = str(exc)
+            self._update["error"] = None if silent else err
+            if decky:
+                log_fn = getattr(decky.logger, "debug" if silent else "info", decky.logger.info)
+                log_fn(f"Update check failed: {err}")
+            return False, err
+
+        self._update.update(
+            {
+                "latest": res["latest"],
+                "decky_available": res["decky_available"],
+                "decky_download_url": res["decky_download_url"],
+                "decky_digest": res["decky_digest"],
+                "wandlinux_available": res["wandlinux_available"],
+                "wandlinux_download_url": res["wandlinux_download_url"],
+                "wandlinux_digest": res["wandlinux_digest"],
+                "error": None,
+                "release_url": res["release_url"],
+                "release_notes": res["release_notes"],
+            }
+        )
+        return True, None
+
+    async def get_update_state(self) -> dict[str, Any]:
+        _, user_home, uid = _target_user()
+        return self._update_state(user_home, uid)
+
+    async def check_update(self, silent: bool = False) -> dict[str, Any]:
+        ok, err = await asyncio.to_thread(self._check_update_sync, silent)
+        _, user_home, uid = _target_user()
+        return {"ok": ok, "error": err, "update": self._update_state(user_home, uid)}
+
+    async def apply_update(self) -> dict[str, Any]:
+        user, user_home, uid = _target_user()
+        u = self._update
+        if not u["decky_download_url"] and not u["wandlinux_download_url"]:
+            ok, err = await asyncio.to_thread(self._check_update_sync, False)
+            if not ok:
+                return {
+                    "ok": False,
+                    "error": err,
+                    "decky_updated": False,
+                    "wandlinux_updated": False,
+                    "installed_version": None,
+                    "update": self._update_state(user_home, uid),
+                }
+
+        _, can_update = _wandlinux_install_info(user_home)
+        errors: list[str] = []
+        wand_updated = False
+        decky_updated = False
+
+        if u["wandlinux_available"]:
+            if not can_update:
+                errors.append(
+                    "WandLinux is installed outside ~/.local/lib/wandlinux; update it manually"
+                )
+            elif u["wandlinux_download_url"]:
+                env = _user_env(user_home, uid)
+
+                def _run_install(script: Path) -> tuple[bool, str]:
+                    if os.geteuid() == 0:
+                        gid = uid
+                        if user:
+                            try:
+                                gid = pwd.getpwnam(user).pw_gid
+                            except KeyError:
+                                pass
+                        _chown_tree(script.parent.parent, uid, gid)
+                    cmd = _as_user_cmd(user, uid, ["sh", str(script)], env)
+                    try:
+                        proc = subprocess.run(
+                            cmd,
+                            env=env,
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,
+                            text=True,
+                            timeout=60,
+                            check=False,
+                        )
+                    except (OSError, subprocess.TimeoutExpired) as exc:
+                        return False, str(exc)
+                    if proc.returncode != 0:
+                        return False, (proc.stdout or "").strip() or f"exit {proc.returncode}"
+                    importlib.invalidate_caches()
+                    return True, ""
+
+                try:
+                    await asyncio.to_thread(
+                        _updater.install_wandlinux,
+                        u["wandlinux_download_url"],
+                        user_home,
+                        _run_install,
+                        u["wandlinux_digest"],
+                    )
+                    wand_updated = True
+                    u["wandlinux_available"] = False
+                    u["installed_wandlinux_version"] = u["latest"]
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(str(exc))
+
+        if u["decky_available"] and u["decky_download_url"]:
+            try:
+                await asyncio.to_thread(
+                    _updater.install_decky,
+                    u["decky_download_url"],
+                    _PLUGIN_DIR,
+                    u["decky_digest"],
+                )
+                decky_updated = True
+                u["decky_available"] = False
+                u["installed_decky_version"] = u["latest"]
+            except Exception as exc:  # noqa: BLE001
+                errors.append(str(exc))
+
+        err_msg = "; ".join(errors) if errors else None
+        u["error"] = err_msg
+        ok = (not errors) and (wand_updated or decky_updated)
+        return {
+            "ok": ok,
+            "error": err_msg,
+            "decky_updated": decky_updated,
+            "wandlinux_updated": wand_updated,
+            "installed_version": u["installed_decky_version"] or u["installed_wandlinux_version"],
+            "update": self._update_state(user_home, uid),
+        }
+
+    async def restart_decky(self) -> dict[str, Any]:
+        _updater.restart_decky()
+        return {"ok": True}
 
     async def copy_to_clipboard(self, text: str = "") -> dict[str, Any]:
         if not text:

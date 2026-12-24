@@ -27,4 +27,10 @@ This produces `dist/index.js`. Package `plugin.json`, `main.py`, `package.json`,
 
 1. Install WandLinux (`./install.sh` from a WandLinux release or checkout).
 2. Set up a WeMod 11.6 build (`wandlinux setup --from-dir ...`).
-3. Ensure `protontricks-launch` is installed and on `PATH`.
+3. Ensure `protontricks-launch` is installed and on `PATH`. If using Flatpak `protontricks` (`com.github.Matoking.protontricks`), grant access to WandLinux and any extra Steam libraries (warnings like `Unknown Flatpak file system permission` are harmless):
+
+```sh
+flatpak override --user --filesystem="$HOME/.local/share/wandlinux" com.github.Matoking.protontricks
+```
+
+Full attach output is saved to `~/.local/state/wandlinux/decky-attach.log`.
