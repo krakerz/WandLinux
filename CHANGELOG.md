@@ -4,6 +4,37 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-24
+
+### Added
+
+- Automatic cleanup of stale/existing WeMod, Wand, `wandlinux.watch`, and
+  matching `protontricks-launch` / `bwrap` / `flatpak` / `umu-run` wrapper
+  processes before launching (`wandlinux/watch.py` `stop_existing()`, called in
+  `wandlinux attach`, `wandlinux steam`, and `watch --launch-when-game-runs`) so
+  only one game runs WeMod at a time.
+- `wandlinux stop [--dry-run] [--dir DIR]` CLI subcommand (`wandlinux/cli.py`).
+- **Stop WeMod** button in the Decky plugin (`decky-plugin/main.py`
+  `stop_wemod()`, `decky-plugin/src/index.tsx`).
+- Anonymized diagnostics bundle (`wandlinux/diag.py`, `wandlinux diag` CLI
+  subcommand writing `~/wandlinux-debug-<timestamp>.tar.gz`, and **Save Debug
+  Bundle** button in the Decky plugin).
+
+### Fixed
+
+- `decky-plugin/main.py`: extract `_running_game_env()` to forward `DISPLAY`,
+  `WAYLAND_DISPLAY`, and `XAUTHORITY` from the running game's
+  `/proc/<pid>/environ` during `attach_game()` (fixing missing display env vars
+  in `steam-runtime-launch-client --pass-env` on Bazzite), include `XAUTHORITY`
+  in `_PASS_ENV` for `runuser`, and replace empty `DISPLAY=""` values in
+  `_user_env()`.
+- `decky-plugin/main.py`: detect bare Flatpak wrapper shims in `health_check()`
+  via `wandlinux.launch._is_flatpak_wrapper()` so Bazzite reports
+  `Found (Flatpak)` instead of `Found`.
+- `wandlinux/cli.py`: resolve the active launcher (and Flatpak args) when
+  printing `[4/4] launch:` so Flatpak installs display the actual `flatpak run`
+  command instead of a hardcoded `protontricks-launch`.
+
 ## [1.1.0] - 2026-12-24
 
 ### Added

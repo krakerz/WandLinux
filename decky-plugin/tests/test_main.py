@@ -116,13 +116,25 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(found, 0x12345678)
 
     def test_as_user_cmd_preserves_display_under_root(self):
-        env = {"HOME": "/home/deck", "DISPLAY": ":1", "WAYLAND_DISPLAY": "gamescope-0"}
+        env = {
+            "HOME": "/home/deck",
+            "DISPLAY": ":1",
+            "WAYLAND_DISPLAY": "gamescope-0",
+            "XAUTHORITY": "/run/user/1000/xauth_test",
+        }
         with mock.patch("os.geteuid", return_value=0), mock.patch("os.getuid", return_value=0):
             cmd = decky_main._as_user_cmd("deck", 1000, ["wandlinux", "attach"], env)
         self.assertEqual(cmd[:5], ["runuser", "-u", "deck", "--", "env"])
         self.assertIn("DISPLAY=:1", cmd)
         self.assertIn("WAYLAND_DISPLAY=gamescope-0", cmd)
+        self.assertIn("XAUTHORITY=/run/user/1000/xauth_test", cmd)
         self.assertEqual(cmd[-2:], ["wandlinux", "attach"])
+
+    def test_user_env_replaces_empty_display(self):
+        with mock.patch.dict("os.environ", {"DISPLAY": ""}, clear=False), \
+             mock.patch.object(decky_main.Path, "exists", return_value=True):
+            env = decky_main._user_env(Path("/home/deck"), 1000)
+        self.assertEqual(env["DISPLAY"], ":0")
 
     def test_running_game_display_prefers_game_exe_and_ignores_helpers(self):
         with tempfile.TemporaryDirectory() as d:
@@ -142,7 +154,10 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
             # pid 103: actual game .exe on :1 (preferred)
             (proc / "103").mkdir()
             (proc / "103" / "cmdline").write_bytes(b"Z:\\games\\Game\\MyGame.exe\x00")
-            (proc / "103" / "environ").write_bytes(b"DISPLAY=:1\x00SteamAppId=1868140\x00")
+            (proc / "103" / "environ").write_bytes(
+                b"DISPLAY=:1\x00WAYLAND_DISPLAY=gamescope-0\x00"
+                b"XAUTHORITY=/run/user/1000/xauth_1\x00SteamAppId=1868140\x00"
+            )
 
             orig_path = decky_main.Path
 
@@ -154,7 +169,16 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
             with mock.patch.object(decky_main.os, "listdir", return_value=["100", "101", "102", "103"]), \
                  mock.patch.object(decky_main, "Path", side_effect=fake_path):
                 disp = decky_main._running_game_display(appid="1868140")
+                genv = decky_main._running_game_env(appid="1868140")
             self.assertEqual(disp, ":1")
+            self.assertEqual(
+                genv,
+                {
+                    "DISPLAY": ":1",
+                    "WAYLAND_DISPLAY": "gamescope-0",
+                    "XAUTHORITY": "/run/user/1000/xauth_1",
+                },
+            )
 
     async def test_attach_game_custom_prefix_uses_prefix_flag_and_compatdata_uses_appid(self):
         with tempfile.TemporaryDirectory() as d:
@@ -162,13 +186,22 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
             fake_proc = mock.Mock(returncode=0)
             with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
                  mock.patch.object(decky_main, "_find_wandlinux_bin", return_value="/usr/bin/wandlinux"), \
-                 mock.patch.object(decky_main, "_running_game_display", return_value=":1"), \
+                 mock.patch.object(
+                     decky_main,
+                     "_running_game_env",
+                     return_value={
+                         "DISPLAY": ":1",
+                         "WAYLAND_DISPLAY": "gamescope-0",
+                         "XAUTHORITY": "/run/user/1000/xauth_game",
+                     },
+                 ), \
                  mock.patch.object(decky_main.subprocess, "run", return_value=fake_proc) as run_mock:
                 res_custom = await decky_main.Plugin().attach_game(
                     appid="3012345678",
                     prefix_path=str(home / "Games/custom-prefix/pfx"),
                 )
                 custom_cmd = run_mock.call_args.args[0]
+                custom_env = run_mock.call_args.kwargs["env"]
                 res_steam = await decky_main.Plugin().attach_game(
                     appid="1868140",
                     prefix_path=str(home / ".local/share/Steam/steamapps/compatdata/1868140/pfx"),
@@ -177,6 +210,9 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(res_custom["ok"])
             self.assertIn("--prefix", custom_cmd)
             self.assertNotIn("--appid", custom_cmd)
+            self.assertEqual(custom_env["DISPLAY"], ":1")
+            self.assertEqual(custom_env["WAYLAND_DISPLAY"], "gamescope-0")
+            self.assertEqual(custom_env["XAUTHORITY"], "/run/user/1000/xauth_game")
             self.assertTrue(res_steam["ok"])
             self.assertIn("--appid", steam_cmd)
             self.assertIn("1868140", steam_cmd)
@@ -552,3 +588,111 @@ class DeckyBackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res["protontricks_source"], "flatpak")
             run_mock.assert_called_once()
             self.assertIn("com.github.Matoking.protontricks", run_mock.call_args.args[0])
+
+    async def test_health_check_detects_flatpak_wrapper_shim(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            shim = home / ".local/bin/protontricks-launch"
+            shim.parent.mkdir(parents=True)
+            shim.write_text(
+                "#!/bin/sh\nexec flatpak run --command=protontricks-launch "
+                "com.github.Matoking.protontricks \"$@\"\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(
+                     decky_main.shutil,
+                     "which",
+                     side_effect=lambda b: str(shim) if b == "protontricks-launch" else None,
+                 ):
+                res = await decky_main.Plugin().health_check()
+            self.assertEqual(res["protontricks"], str(shim))
+            self.assertEqual(res["protontricks_source"], "flatpak")
+
+    async def test_stop_wemod_success(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            fake_proc = mock.Mock(
+                returncode=0, stdout="stopped 2 process(es) (1 watcher(s), 1 wemod)\n"
+            )
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main, "_find_wandlinux_bin", return_value="/usr/bin/wandlinux"), \
+                 mock.patch.object(decky_main.subprocess, "run", return_value=fake_proc) as run_mock:
+                res = await decky_main.Plugin().stop_wemod()
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["returncode"], 0)
+            self.assertEqual(res["stdout"], "stopped 2 process(es) (1 watcher(s), 1 wemod)")
+            self.assertEqual(res["stderr"], "")
+            self.assertIn("stop", run_mock.call_args.args[0])
+
+    async def test_stop_wemod_failure_summary(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            fake_proc = mock.Mock(returncode=1, stdout="detail line\nerror: stop failed\n")
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main, "_find_wandlinux_bin", return_value=None), \
+                 mock.patch.object(decky_main, "_ensure_wandlinux_importable", return_value=True), \
+                 mock.patch.object(decky_main.subprocess, "run", return_value=fake_proc):
+                res = await decky_main.Plugin().stop_wemod()
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["returncode"], 1)
+            self.assertIn("stop failed", res["stderr"])
+
+    async def test_stop_wemod_missing_cli(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main, "_find_wandlinux_bin", return_value=None), \
+                 mock.patch.object(decky_main, "_ensure_wandlinux_importable", return_value=False):
+                res = await decky_main.Plugin().stop_wemod()
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["error"], "wandlinux CLI not found")
+
+    async def test_export_diagnostics_success_and_forwards_display_env(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            bundle = home / "wandlinux-debug-20261224-120000.tar.gz"
+            fake_proc = mock.Mock(returncode=0, stdout=f"debug bundle saved: {bundle}\n")
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main, "_find_wandlinux_bin", return_value="/usr/bin/wandlinux"), \
+                 mock.patch.object(
+                     decky_main,
+                     "_running_game_env",
+                     return_value={"DISPLAY": ":1", "WAYLAND_DISPLAY": "gamescope-0"},
+                 ), \
+                 mock.patch.object(decky_main.subprocess, "run", return_value=fake_proc) as run_mock:
+                res = await decky_main.Plugin().export_diagnostics("12345")
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["returncode"], 0)
+            self.assertEqual(res["path"], str(bundle))
+            self.assertEqual(res["stderr"], "")
+            cmd = run_mock.call_args.args[0]
+            self.assertIn("diag", cmd)
+            self.assertIn("--appid", cmd)
+            self.assertIn("12345", cmd)
+            forwarded_env = run_mock.call_args.kwargs["env"]
+            self.assertEqual(forwarded_env["DISPLAY"], ":1")
+            self.assertEqual(forwarded_env["WAYLAND_DISPLAY"], "gamescope-0")
+
+    async def test_export_diagnostics_failure_summary(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            fake_proc = mock.Mock(returncode=1, stdout="detail\nerror: disk full\n")
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main, "_find_wandlinux_bin", return_value=None), \
+                 mock.patch.object(decky_main, "_ensure_wandlinux_importable", return_value=True), \
+                 mock.patch.object(decky_main.subprocess, "run", return_value=fake_proc):
+                res = await decky_main.Plugin().export_diagnostics()
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["returncode"], 1)
+            self.assertIn("disk full", res["stderr"])
+
+    async def test_export_diagnostics_missing_cli(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            with mock.patch.object(decky_main, "_target_user", return_value=("deck", home, 1000)), \
+                 mock.patch.object(decky_main, "_find_wandlinux_bin", return_value=None), \
+                 mock.patch.object(decky_main, "_ensure_wandlinux_importable", return_value=False):
+                res = await decky_main.Plugin().export_diagnostics()
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["error"], "wandlinux CLI not found")

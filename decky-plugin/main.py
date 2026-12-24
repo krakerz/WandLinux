@@ -132,14 +132,17 @@ _HELPER_EXES = frozenset({
 })
 
 
-def _running_game_display(appid: str = "", prefix_path: str = "") -> str | None:
-    """Find DISPLAY (e.g. :1 in gamescope) from the running game's /proc/*/environ."""
+_GAME_DISPLAY_ENV = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY")
+
+
+def _running_game_env(appid: str = "", prefix_path: str = "") -> dict[str, str]:
+    """Find display env vars (DISPLAY, WAYLAND_DISPLAY, XAUTHORITY) from the running game."""
     norm_pfx = prefix_path.rstrip("/") if prefix_path else ""
     try:
         entries = os.listdir("/proc")
     except OSError:
-        return None
-    fallback_disp: str | None = None
+        return {}
+    fallback_env: dict[str, str] = {}
     for pid in entries:
         if not pid.isdigit():
             continue
@@ -161,8 +164,7 @@ def _running_game_display(appid: str = "", prefix_path: str = "") -> str | None:
             if b"=" in item:
                 k, v = item.split(b"=", 1)
                 env_map[k.decode("utf-8", "ignore")] = v.decode("utf-8", "ignore")
-        disp = env_map.get("DISPLAY")
-        if not disp:
+        if not env_map.get("DISPLAY"):
             continue
 
         matched = False
@@ -179,11 +181,17 @@ def _running_game_display(appid: str = "", prefix_path: str = "") -> str | None:
         if not matched:
             continue
 
+        found = {k: env_map[k] for k in _GAME_DISPLAY_ENV if env_map.get(k)}
         if exe_name.endswith(".exe") and exe_name not in _HELPER_EXES:
-            return disp
-        if fallback_disp is None:
-            fallback_disp = disp
-    return fallback_disp
+            return found
+        if not fallback_env:
+            fallback_env = found
+    return fallback_env
+
+
+def _running_game_display(appid: str = "", prefix_path: str = "") -> str | None:
+    """Find DISPLAY (e.g. :1 in gamescope) from the running game's /proc/*/environ."""
+    return _running_game_env(appid, prefix_path).get("DISPLAY")
 
 
 _PASS_ENV = (
@@ -193,6 +201,7 @@ _PASS_ENV = (
     "DBUS_SESSION_BUS_ADDRESS",
     "DISPLAY",
     "WAYLAND_DISPLAY",
+    "XAUTHORITY",
     "STEAM_COMPAT_DATA_PATH",
     "STEAM_COMPAT_CLIENT_INSTALL_PATH",
 )
@@ -280,7 +289,7 @@ def _user_env(user_home: Path, uid: int) -> dict[str, str]:
             if (runtime / candidate).is_socket():
                 env["WAYLAND_DISPLAY"] = candidate
                 break
-    if "DISPLAY" not in env:
+    if not env.get("DISPLAY"):
         # Common gamescope / Xorg defaults on SteamOS
         if Path("/tmp/.X11-unix/X0").exists():
             env["DISPLAY"] = ":0"
@@ -583,7 +592,14 @@ class Plugin:
             if (user_home / ".local/bin/protontricks-launch").is_file()
             else None
         )
-        protontricks_source: str | None = "native" if protontricks else None
+        protontricks_source: str | None = None
+        if protontricks:
+            protontricks_source = "native"
+            if importable:
+                from wandlinux import launch
+
+                if launch._is_flatpak_wrapper(protontricks):  # noqa: SLF001
+                    protontricks_source = "flatpak"
         if not protontricks and shutil.which("flatpak"):
             fp_env = _user_env(user_home, uid)
             fp_cmd = _as_user_cmd(
@@ -748,9 +764,10 @@ class Plugin:
             cmd.append("--no-autoquit")
 
         env = _user_env(user_home, uid)
-        game_disp = _running_game_display(str(appid), str(prefix_path))
-        if game_disp:
-            env["DISPLAY"] = game_disp
+        game_env = _running_game_env(str(appid), str(prefix_path))
+        for key in _GAME_DISPLAY_ENV:
+            if game_env.get(key):
+                env[key] = game_env[key]
         run_cmd = _as_user_cmd(user, uid, cmd, env)
 
         log_dir = user_home / ".local/state/wandlinux"
@@ -775,6 +792,88 @@ class Plugin:
                 "stdout": output,
                 "stderr": "" if proc.returncode == 0 else _summarize_attach_error(output),
                 "log": str(log_path),
+            }
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
+    async def stop_wemod(self) -> dict[str, Any]:
+        user, user_home, uid = _target_user()
+        bin_path = _find_wandlinux_bin(user_home)
+        if bin_path:
+            cmd = [bin_path, "stop"]
+        elif _ensure_wandlinux_importable(user_home):
+            cmd = [sys.executable, "-m", "wandlinux", "stop"]
+        else:
+            return {"ok": False, "error": "wandlinux CLI not found"}
+
+        env = _user_env(user_home, uid)
+        run_cmd = _as_user_cmd(user, uid, cmd, env)
+        try:
+            proc = subprocess.run(
+                run_cmd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=15,
+            )
+            output = (proc.stdout or "").strip()
+            return {
+                "ok": proc.returncode == 0,
+                "returncode": proc.returncode,
+                "stdout": output,
+                "stderr": "" if proc.returncode == 0 else _summarize_attach_error(output),
+            }
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
+    async def export_diagnostics(self, appid: str = "") -> dict[str, Any]:
+        user, user_home, uid = _target_user()
+        bin_path = _find_wandlinux_bin(user_home)
+        if bin_path:
+            cmd = [bin_path, "diag"]
+        elif _ensure_wandlinux_importable(user_home):
+            cmd = [sys.executable, "-m", "wandlinux", "diag"]
+        else:
+            return {"ok": False, "error": "wandlinux CLI not found"}
+
+        if appid:
+            cmd += ["--appid", str(appid)]
+
+        env = _user_env(user_home, uid)
+        if appid:
+            game_env = _running_game_env(str(appid))
+            for key in _GAME_DISPLAY_ENV:
+                if game_env.get(key):
+                    env[key] = game_env[key]
+        run_cmd = _as_user_cmd(user, uid, cmd, env)
+        try:
+            proc = subprocess.run(
+                run_cmd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=30,
+            )
+            output = (proc.stdout or "").strip()
+            bundle_path = ""
+            if proc.returncode == 0 and output:
+                prefix_str = "debug bundle saved: "
+                for line in output.splitlines():
+                    if line.startswith(prefix_str):
+                        bundle_path = line[len(prefix_str) :].strip()
+                        break
+                if not bundle_path:
+                    bundle_path = output.splitlines()[-1].strip()
+            return {
+                "ok": proc.returncode == 0,
+                "returncode": proc.returncode,
+                "path": bundle_path,
+                "stdout": output,
+                "stderr": "" if proc.returncode == 0 else _summarize_attach_error(output),
             }
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}

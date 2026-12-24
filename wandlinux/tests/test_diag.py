@@ -1,0 +1,245 @@
+"""Tests for anonymized diagnostics bundle generation."""
+
+from __future__ import annotations
+
+import os
+import stat
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from wandlinux import diag
+
+
+class TestAnonymizeText(unittest.TestCase):
+    def test_scrubs_home_and_resolved_home_longest_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            real_home = Path(d) / "var" / "home" / "bazziter"
+            real_home.mkdir(parents=True)
+            link_home = Path(d) / "home" / "bazziter"
+            link_home.parent.mkdir(parents=True)
+            link_home.symlink_to(real_home)
+
+            text = f"a={link_home}/.local/share b={real_home}/.config"
+            out = diag.anonymize_text(text, username="bazziter", home_dir=link_home)
+            self.assertEqual(out, "a=~/.local/share b=~/.config")
+
+    def test_preserves_var_home_vs_home(self):
+        text = "link=/home/alice/game real=/var/home/alice/game"
+        out = diag.anonymize_text(text)
+        self.assertEqual(out, "link=/home/<user>/game real=/var/home/<user>/game")
+
+    def test_username_word_boundary_preserves_decky(self):
+        text = "user=deck plugin=decky deck_home=deck path=/opt/deck/run"
+        out = diag.anonymize_text(text, username="deck")
+        self.assertIn("user=<user>", out)
+        self.assertIn("plugin=decky", out)
+        self.assertIn("deck_home=<user>", out)
+        self.assertIn("/opt/<user>/run", out)
+
+    def test_generic_username_not_scrubbed(self):
+        text = "steam user root game home linux wine"
+        for generic in ("steam", "user", "root", "game", "home", "linux", "wine"):
+            self.assertEqual(diag.anonymize_text(text, username=generic), text)
+
+    def test_scrubs_uid_userdata_and_xauth(self):
+        text = (
+            "XDG_RUNTIME_DIR=/run/user/1000 "
+            "other=/run/user/10001 "
+            "steam=/opt/Steam/userdata/123456789/config/localconfig.vdf "
+            "xa1=/run/user/1000/.mutter-Xwaylandauth.ABC123xyz "
+            "xa2=/tmp/xauth_Zq99_test"
+        )
+        out = diag.anonymize_text(text, uid=1000)
+        self.assertIn("/run/user/<uid> ", out)
+        self.assertIn("other=/run/user/10001", out)
+        self.assertIn("/userdata/<id>/config/", out)
+        self.assertIn(".mutter-Xwaylandauth.<redacted>", out)
+        self.assertIn("xauth_<redacted>", out)
+
+    def test_scrubs_urls_emails_headers_and_secret_fields(self):
+        text = (
+            "url=https://alice:hunter2@example.com/api\n"
+            "email=alice.smith+dev@example.org\n"
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig\n"
+            "Cookie: session=abc123; theme=dark\n"
+            "Set-Cookie: sid=xyz789; HttpOnly\n"
+            "note=Bearer my-raw-token\n"
+            '{"access_token": "tok_123", "refresh_token": "ref_456", '
+            '"client_secret": "sec_789", "api_key": "ak_0", "auth-key": "au_1", '
+            '"session_id": "sid_2", "password": "pw_3", "credential": "cr_4"}\n'
+            "passwd=supersecret token=bare_tok api-key=mykey123\n"
+        )
+        out = diag.anonymize_text(text)
+        for leak in (
+            "hunter2",
+            "alice.smith+dev@example.org",
+            "eyJhbGciOiJIUzI1NiJ9",
+            "abc123",
+            "xyz789",
+            "my-raw-token",
+            "tok_123",
+            "ref_456",
+            "sec_789",
+            "ak_0",
+            "au_1",
+            "sid_2",
+            "pw_3",
+            "cr_4",
+            "supersecret",
+            "bare_tok",
+            "mykey123",
+        ):
+            self.assertNotIn(leak, out)
+        self.assertIn("https://[REDACTED]@example.com/api", out)
+        self.assertIn("email=<email>", out)
+        self.assertIn("Authorization: [REDACTED]", out)
+        self.assertIn("Cookie: [REDACTED]", out)
+        self.assertIn("Set-Cookie: [REDACTED]", out)
+        self.assertIn('"access_token": "[REDACTED]"', out)
+        self.assertIn("passwd=[REDACTED]", out)
+
+    def test_preserves_version_strings(self):
+        text = "mscorlib=4.8.4084.0 wemod=11.6.0.1 dotnet=4.7.2556.0"
+        self.assertEqual(diag.anonymize_text(text), text)
+
+
+class TestCollectProcesses(unittest.TestCase):
+    def test_filters_and_allowlists_env(self):
+        procs = [
+            (101, 1, ("/usr/bin/bash", "-c", "sleep 10")),
+            (202, 1, ("/home/gamer/.local/bin/wandlinux", "attach", "--appid", "42")),
+            (303, 202, ("/opt/game/Game.exe",)),
+        ]
+        envs = {
+            101: {"SECRET_LEAK": "should-never-appear"},
+            202: {
+                "DISPLAY": ":1",
+                "XAUTHORITY": "/run/user/1000/.mutter-Xwaylandauth.XYZ999",
+                "STEAM_COMPAT_APP_ID": "42",
+                "API_TOKEN": "tok_should_not_appear",
+                "UNRELATED_VAR": "hidden",
+            },
+            303: {
+                "SteamAppId": "42",
+                "DISPLAY": ":1",
+                "PASSWORD": "pw_should_not_appear",
+            },
+        }
+        with mock.patch.object(
+            diag, "_resolve_identity", return_value=("gamer", Path("/home/gamer"), 1000)
+        ):
+            out = diag.collect_processes(
+                appid="42", procs=procs, read_environ=lambda pid: envs[pid]
+            )
+        self.assertNotIn("pid=101", out)
+        self.assertIn("pid=202 ppid=1", out)
+        self.assertIn("pid=303 ppid=202", out)
+        self.assertIn("DISPLAY=:1", out)
+        self.assertIn("STEAM_COMPAT_APP_ID=42", out)
+        self.assertIn("SteamAppId=42", out)
+        self.assertIn(".mutter-Xwaylandauth.<redacted>", out)
+        self.assertNotIn("gamer", out)
+        self.assertNotIn("XYZ999", out)
+        self.assertNotIn("API_TOKEN", out)
+        self.assertNotIn("tok_should_not_appear", out)
+        self.assertNotIn("UNRELATED_VAR", out)
+        self.assertNotIn("pw_should_not_appear", out)
+
+
+class TestCollectLogs(unittest.TestCase):
+    def test_truncates_limits_files_and_anonymizes(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / "home" / "gamer"
+            home.mkdir(parents=True)
+            sdir = home / ".local/state/wandlinux"
+            sdir.mkdir(parents=True)
+            for i in range(4):
+                p = sdir / f"log{i}.log"
+                p.write_text(
+                    f"HEAD_{i} " + ("x" * 200) + f" {home} token=secret_{i}\n",
+                    encoding="utf-8",
+                )
+                os.utime(p, (1000 + i, 1000 + i))
+
+            with mock.patch.object(
+                diag, "_resolve_identity", return_value=("gamer", home, 1000)
+            ):
+                logs = diag.collect_logs(state_dir=sdir, max_files=2, max_bytes=80)
+
+            self.assertEqual(sorted(logs.keys()), ["log2.log", "log3.log"])
+            for name, content in logs.items():
+                self.assertTrue(content.startswith("... (truncated earlier output)\n"), name)
+                self.assertNotIn("gamer", content)
+                self.assertNotIn("secret_", content)
+                self.assertIn("token=[REDACTED]", content)
+
+
+class TestBuildBundle(unittest.TestCase):
+    def test_creates_private_anonymized_tarball(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            home = root / "home" / "gamer"
+            sdir = home / ".local/state/wandlinux"
+            sdir.mkdir(parents=True)
+            (sdir / "decky-attach.log").write_text(
+                f"home={home} Authorization: Bearer super_secret_tok\n"
+                "email=gamer@example.com mscorlib=4.8.4084.0\n",
+                encoding="utf-8",
+            )
+            cfg = root / "config.json"
+            cfg.write_text('{"launch_delay": 7, "secret_extra": "nope"}', encoding="utf-8")
+            out_path = root / "bundle.tar.gz"
+
+            with mock.patch.object(
+                diag, "_resolve_identity", return_value=("gamer", home, 1000)
+            ), mock.patch.object(
+                diag, "collect_processes", return_value="pid=1 ppid=0\ncmdline=wandlinux\n"
+            ), mock.patch.object(
+                diag, "collect_x11_windows", return_value="X11 unavailable: DISPLAY is unset.\n"
+            ), mock.patch.object(
+                diag.targets, "running_targets", return_value=[]
+            ), mock.patch.object(
+                diag.launch, "has_flatpak_protontricks", return_value=False
+            ), mock.patch.object(
+                diag.shutil, "which", return_value=None
+            ):
+                result = diag.build_bundle(
+                    out_path,
+                    appid="12345",
+                    home_dir=home,
+                    state_dir=sdir,
+                    config_path=cfg,
+                )
+
+            self.assertEqual(result, out_path)
+            mode = stat.S_IMODE(out_path.stat().st_mode)
+            self.assertEqual(mode, 0o600)
+
+            with tarfile.open(out_path, "r:gz") as tf:
+                names = tf.getnames()
+                self.assertTrue(all(n.startswith("wandlinux-debug/") for n in names))
+                for expected in (
+                    "wandlinux-debug/summary.json",
+                    "wandlinux-debug/summary.txt",
+                    "wandlinux-debug/processes.txt",
+                    "wandlinux-debug/x11-windows.txt",
+                    "wandlinux-debug/logs/decky-attach.log",
+                ):
+                    self.assertIn(expected, names)
+                for member in tf.getmembers():
+                    f = tf.extractfile(member)
+                    self.assertIsNotNone(f)
+                    body = f.read().decode("utf-8")
+                    self.assertNotIn("gamer", body, member.name)
+                    self.assertNotIn("super_secret_tok", body, member.name)
+                    self.assertNotIn("secret_extra", body, member.name)
+                log_body = tf.extractfile("wandlinux-debug/logs/decky-attach.log").read().decode("utf-8")
+                self.assertIn("4.8.4084.0", log_body)
+                self.assertIn("[REDACTED]", log_body)
+
+
+if __name__ == "__main__":
+    unittest.main()

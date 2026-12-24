@@ -187,7 +187,7 @@ class WatchLoop(unittest.TestCase):
         # Even if WeMod already exited (or never appeared in wemod_pids), the
         # watcher must exit after `grace` rather than hanging for `start_timeout`.
         game = proc(100, GAME_EXE)
-        script = iter([[game], [], [], []])
+        script = iter([[game], [game], [], [], []])
         state = {"now": 0.0}
 
         def fake_sleep(s):
@@ -359,7 +359,7 @@ class LaunchDelay(unittest.TestCase):
         game = proc(100, GAME_EXE)
         wemod = proc(200, r"Z:\opt\wemod\WeMod.exe")
         sleeps: list[float] = []
-        script = iter([[game], [game, wemod], []])
+        script = iter([[game], [game], [game, wemod], []])
 
         rc = watch.watch(
             42,
@@ -381,7 +381,7 @@ class LaunchDelay(unittest.TestCase):
         game = proc(100, GAME_EXE)
         wemod = proc(200, r"Z:\opt\wemod\WeMod.exe")
         sleeps: list[float] = []
-        script = iter([[game], [game, wemod], []])
+        script = iter([[game], [game], [game, wemod], []])
 
         rc = watch.watch(
             42,
@@ -413,3 +413,107 @@ class ExeMarker(unittest.TestCase):
 
     def test_marker_strips_directories_and_case(self):
         self.assertEqual(watch.exe_marker("C:\\X\\GAME.EXE"), "/game.exe")
+
+
+class StopExisting(unittest.TestCase):
+    def test_stale_pids_classifies_and_ignores_unrelated(self):
+        wemod_exe = "/home/user/.local/share/wandlinux/wemod-11.0/WeMod.exe"
+        procs = [
+            (os.getpid(), ("python3", "-m", "wandlinux.watch", "--appid", "1")),
+            (10, ("python3", "-m", "wandlinux.watch", "--appid", "42", "--wemod-exe", wemod_exe)),
+            (11, ("sh", "-c", "grep wandlinux.watch /var/log/syslog")),
+            (20, (r"Z:\home\user\.local\share\wandlinux\wemod-11.0\WeMod.exe", "--type=gpu")),
+            (21, (r"C:\windows\system32\start.exe", "/unix", wemod_exe)),
+            (22, (r"Z:\home\user\.local\share\wandlinux\wand-12.0\Wand.exe",)),
+            (30, ("/usr/bin/bwrap", "--bind", "/", "/", "wine", wemod_exe)),
+            (31, ("flatpak", "run", "com.github.Matoking.protontricks", wemod_exe)),
+            (32, ("/usr/bin/python3", "/usr/bin/protontricks-launch", "--appid", "42", wemod_exe)),
+            (40, ("/usr/bin/bwrap", "--bind", "/", "/", "/bin/sh")),
+            (41, ("/usr/bin/protontricks", "--gui")),
+            (42, ("flatpak", "run", "com.valvesoftware.Steam")),
+            (43, (r"C:\windows\system32\steam.exe", wemod_exe)),
+        ]
+        watchers, apps, wrappers = watch.stale_pids(wemod_exe, procs)
+        self.assertEqual(watchers, [10])
+        self.assertEqual(apps, [20, 21, 22])
+        self.assertEqual(wrappers, [30, 31, 32])
+
+    def test_stale_pids_without_wemod_exe(self):
+        procs = [
+            (10, ("python3", "-m", "wandlinux.watch", "--appid", "7")),
+            (20, ("/opt/data/wandlinux/wemod-11/WeMod.exe",)),
+            (30, ("protontricks-launch", "--appid", "7", "/opt/data/wandlinux/wand-12/Wand.exe")),
+            (40, ("/opt/other/WeMod.exe",)),
+        ]
+        self.assertEqual(watch.stale_pids(None, procs), ([10], [20], [30]))
+
+    def test_stop_existing_kill_order_and_dry_run(self):
+        wemod_exe = "/home/user/.local/share/wandlinux/wemod-11.0/WeMod.exe"
+        procs = [
+            (10, ("python3", "-m", "wandlinux.watch", "--appid", "42")),
+            (20, (wemod_exe,)),
+            (30, ("bwrap", "wine", wemod_exe)),
+        ]
+        signals: list[tuple[int, int]] = []
+
+        def fake_kill(pid, sig):
+            signals.append((pid, sig))
+            if sig == 0:
+                raise ProcessLookupError
+
+        dry_res = watch.stop_existing(wemod_exe, procs=lambda: procs, kill=fake_kill, dry_run=True)
+        self.assertEqual(dry_res, {"watchers": [10], "apps": [20], "wrappers": [30]})
+        self.assertEqual(signals, [])
+
+        res = watch.stop_existing(wemod_exe, procs=lambda: procs, kill=fake_kill)
+        self.assertEqual(res, {"watchers": [10], "apps": [20], "wrappers": [30]})
+        term_order = [pid for pid, sig in signals if sig == signal.SIGTERM]
+        self.assertEqual(term_order, [10, 20, 30])
+
+    def test_format_stop_summary(self):
+        self.assertEqual(
+            watch.format_stop_summary({"watchers": [], "apps": [], "wrappers": []}),
+            "no running WeMod/WandLinux processes",
+        )
+        self.assertEqual(
+            watch.format_stop_summary({"watchers": [1], "apps": [2, 3], "wrappers": [4]}),
+            "stopped 4 process(es) (1 watcher(s), 2 wemod, 1 wrapper(s))",
+        )
+        self.assertEqual(
+            watch.format_stop_summary(
+                {"watchers": [], "apps": [2], "wrappers": []}, dry_run=True
+            ),
+            "would stop 1 process(es) (1 wemod)",
+        )
+
+    def test_watch_stops_stale_before_launching(self):
+        game = proc(100, GAME_EXE)
+        stale_wemod = proc(150, "/opt/wandlinux/wemod-11/WeMod.exe")
+        new_wemod = proc(200, "/opt/wandlinux/wemod-11/WeMod.exe")
+        events: list[str] = []
+
+        def fake_kill(pid, sig):
+            if sig == signal.SIGTERM:
+                events.append(f"kill:{pid}")
+            elif sig == 0:
+                raise ProcessLookupError
+
+        def fake_launcher(appid, exe, extra):
+            events.append(f"launch:{appid}")
+
+        script = iter([[game], [game, stale_wemod], [game, new_wemod], []])
+        rc = watch.watch(
+            42,
+            "/opt/wandlinux/wemod-11/WeMod.exe",
+            marker="steamapps/common/dave the diver",
+            interval=3.0,
+            procs=lambda: next(script),
+            kill=fake_kill,
+            sleep=lambda _s: None,
+            clock=lambda: 0.0,
+            launch_when_game_runs=True,
+            launcher=fake_launcher,
+            delay=0.0,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(events, ["kill:150", "launch:42"])

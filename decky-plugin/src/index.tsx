@@ -90,6 +90,8 @@ const getPrefixStatus = callable<[string, string], { ok: boolean; mscorlib?: Msc
 const patchGame = callable<[string, string], ActionResult>("patch_game");
 const unpatchGame = callable<[string, string], ActionResult>("unpatch_game");
 const attachGame = callable<[string, string, string, boolean, boolean], ActionResult>("attach_game");
+const stopWemod = callable<[], ActionResult>("stop_wemod");
+const exportDiagnostics = callable<[string], { ok: boolean; path?: string; stdout?: string; stderr?: string; error?: string }>("export_diagnostics");
 const preparePrefix = callable<
   [string, string, boolean],
   {
@@ -337,6 +339,35 @@ function Content() {
         notify("WandLinux Attach Failed", res.stderr || res.error || "Unknown error");
       }
       await refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStopWemod = async () => {
+    setBusy(true);
+    try {
+      const res = await stopWemod();
+      if (res.ok) {
+        notify("WandLinux", res.stdout || "Stopped WeMod/WandLinux processes.");
+      } else {
+        notify("WandLinux Stop Failed", res.stderr || res.error || "Unknown error");
+      }
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportDiagnostics = async () => {
+    setBusy(true);
+    try {
+      const res = await exportDiagnostics(activeAppId);
+      if (res.ok) {
+        notify("WandLinux", res.path || res.stdout || "Saved debug bundle in home folder.");
+      } else {
+        notify("WandLinux Debug Bundle Failed", res.stderr || res.error || "Unknown error");
+      }
     } finally {
       setBusy(false);
     }
@@ -698,6 +729,11 @@ function Content() {
           </ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy || !health?.wandlinux?.ok} onClick={handleStopWemod}>
+            Stop WeMod
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
           <ButtonItem layout="below" disabled={busy || !canShortcut} onClick={handleUpdateWeModShortcut}>
             Add / Update WeMod Shortcut
           </ButtonItem>
@@ -811,6 +847,11 @@ function Content() {
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={busy} onClick={() => void refresh()}>
             Recheck Health & Running Games
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy || !health?.wandlinux?.ok} onClick={handleExportDiagnostics}>
+            Save Debug Bundle
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
