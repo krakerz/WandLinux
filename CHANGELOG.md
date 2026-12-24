@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-24
+
+### Fixed
+
+- `decky-plugin/plugin.json` & `decky-plugin/main.py`: run the Decky plugin
+  with `"flags": ["root"]` so in-plugin Decky updates and **Restart Decky** can
+  write to `~/homebrew/plugins/` and restart `plugin_loader`, while keeping
+  prefixes, shared userdata, configs, and logs owned by the target user (never
+  root). Guard `restart_decky()` when non-root, log update errors to
+  `decky.logger`, and surface an actionable message in `updater.py` if a
+  non-root install hits `PermissionError`.
+- `wandlinux/x11.py` & `wandlinux/watch.py`: match WeMod windows by `WM_CLASS`
+  (`wemod.exe`, `wand.exe`, `steam_app_<appid>` >=200×200) in addition to
+  `_NET_WM_PID` so Gamescope tags WeMod in the `STEAM` menu even across
+  Flatpak/`srt-bwrap` PID namespaces; match both raw and resolved
+  `exe.parent` in `wemod_pids()` for `/home` vs `/var/home` on Bazzite; log
+  window-tagging state to `watch-<appid>.log`.
+- `wandlinux/diag.py`: inspect all `/tmp/.X11-unix/X*` displays (e.g. `:0` and
+  `:1` under Gamescope) and include `wm_class` (no window titles) in
+  `x11-windows.txt`.
+
 ## [1.2.0] - 2026-12-24
 
 ### Added

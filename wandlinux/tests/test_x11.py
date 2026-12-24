@@ -14,7 +14,7 @@ class FakeWindow:
     height: int = 800
     map_state: int = 2
     override_redirect: int = 0
-    props: dict[str, tuple[int, list[int]]] = field(default_factory=dict)
+    props: dict[str, tuple[int, list[int] | bytes]] = field(default_factory=dict)
 
 
 class FakeX11:
@@ -27,6 +27,7 @@ class FakeX11:
             "_NET_WM_PID": 101,
             "STEAM_GAME": 102,
             "WM_STATE": 103,
+            "WM_CLASS": 104,
         }
         self._atom_names = {v: k for k, v in self._atoms.items()}
         self._allocs: list[object] = []
@@ -101,12 +102,20 @@ class FakeX11:
             return 0
         prop_type, values = w.props[name]
         actual_type._obj.value = prop_type
-        actual_format._obj.value = 32
-        nitems._obj.value = len(values)
         bytes_after._obj.value = 0
-        arr = (ctypes.c_ulong * len(values))(*values)
-        self._allocs.append(arr)
-        addr = ctypes.c_void_p(ctypes.addressof(arr))
+        if isinstance(values, (bytes, bytearray)):
+            raw = bytes(values)
+            actual_format._obj.value = 8
+            nitems._obj.value = len(raw)
+            buf = ctypes.create_string_buffer(raw, max(1, len(raw)))
+            self._allocs.append(buf)
+            addr = ctypes.c_void_p(ctypes.addressof(buf))
+        else:
+            actual_format._obj.value = 32
+            nitems._obj.value = len(values)
+            arr = (ctypes.c_ulong * len(values))(*values)
+            self._allocs.append(arr)
+            addr = ctypes.c_void_p(ctypes.addressof(arr))
         ctypes.memmove(prop_ptr, ctypes.byref(addr), ctypes.sizeof(ctypes.c_void_p))
         return 0
 
@@ -303,6 +312,96 @@ class X11Helpers(unittest.TestCase):
         with mock.patch("wandlinux.x11._load_x11", return_value=fake):
             self.assertEqual(x11.screen_size(display=":1"), (1280, 800))
         self.assertEqual(fake.closed, 1)
+
+    def test_tag_wemod_windows_matches_wm_class_and_steam_app_fallback(self):
+        xa_string = 31
+        w_wemod_ns = FakeWindow(
+            30,
+            props={
+                "_NET_WM_PID": (x11.XA_CARDINAL, [777]),
+                "WM_CLASS": (xa_string, b"wemod.exe\x00WeMod.exe\x00"),
+            },
+        )
+        w_wand_ns = FakeWindow(
+            31,
+            props={
+                "_NET_WM_PID": (x11.XA_CARDINAL, [778]),
+                "WM_CLASS": (xa_string, b"wand.exe\x00Wand.exe\x00"),
+            },
+        )
+        w_steam_app_large = FakeWindow(
+            32,
+            width=1024,
+            height=700,
+            props={
+                "_NET_WM_PID": (x11.XA_CARDINAL, [779]),
+                "WM_CLASS": (xa_string, b"steam_app_204360\x00steam_app_204360\x00"),
+            },
+        )
+        w_steam_app_tiny = FakeWindow(
+            33,
+            width=150,
+            height=150,
+            props={
+                "_NET_WM_PID": (x11.XA_CARDINAL, [780]),
+                "WM_CLASS": (xa_string, b"steam_app_204360\x00steam_app_204360\x00"),
+            },
+        )
+        w_steam_app_already = FakeWindow(
+            34,
+            width=1280,
+            height=800,
+            props={
+                "_NET_WM_PID": (x11.XA_CARDINAL, [781]),
+                "WM_CLASS": (xa_string, b"steam_app_204360\x00steam_app_204360\x00"),
+                "STEAM_GAME": (x11.XA_CARDINAL, [204360]),
+            },
+        )
+        w_other = FakeWindow(
+            35,
+            width=1280,
+            height=800,
+            props={
+                "_NET_WM_PID": (x11.XA_CARDINAL, [782]),
+                "WM_CLASS": (xa_string, b"steam_app_999999\x00steam_app_999999\x00"),
+            },
+        )
+        fake = FakeX11(
+            [
+                w_wemod_ns,
+                w_wand_ns,
+                w_steam_app_large,
+                w_steam_app_tiny,
+                w_steam_app_already,
+                w_other,
+            ]
+        )
+
+        with mock.patch("wandlinux.x11._load_x11", return_value=fake):
+            tagged = x11.tag_wemod_windows(204360, [200], display=":1")
+
+        self.assertEqual(tagged, 3)
+        self.assertEqual(w_wemod_ns.props["STEAM_GAME"], (x11.XA_CARDINAL, [204360]))
+        self.assertEqual(w_wand_ns.props["STEAM_GAME"], (x11.XA_CARDINAL, [204360]))
+        self.assertEqual(w_steam_app_large.props["STEAM_GAME"], (x11.XA_CARDINAL, [204360]))
+        self.assertNotIn("STEAM_GAME", w_steam_app_tiny.props)
+        self.assertNotIn("STEAM_GAME", w_other.props)
+        self.assertEqual(fake.closed, 1)
+        self.assertGreater(fake.freed, 0)
+
+    def test_tag_wemod_windows_empty_pids_respects_allow_class_only(self):
+        w_wemod = FakeWindow(
+            40,
+            props={"WM_CLASS": (31, b"wemod.exe\x00WeMod.exe\x00")},
+        )
+        fake = FakeX11([w_wemod])
+        with mock.patch("wandlinux.x11._load_x11", return_value=fake):
+            self.assertEqual(x11.tag_wemod_windows(204360, [], display=":1"), 0)
+            self.assertEqual(
+                x11.tag_wemod_windows(204360, [], display=":1", allow_class_only=True),
+                1,
+            )
+        self.assertEqual(w_wemod.props["STEAM_GAME"], (x11.XA_CARDINAL, [204360]))
 
     def test_screen_size_returns_none_when_unavailable(self):
         with mock.patch.dict("os.environ", {}, clear=True):

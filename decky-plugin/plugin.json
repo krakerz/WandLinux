@@ -1,7 +1,7 @@
 {
   "name": "WandLinux",
   "author": "krakerz",
-  "flags": [],
+  "flags": ["root"],
   "api_version": 1,
   "publish": {
     "tags": ["trainer", "wemod", "proton", "utility"],

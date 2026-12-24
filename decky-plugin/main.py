@@ -318,8 +318,10 @@ def _init_proton_prefix(
 
     log_path = user_home / ".local/state/wandlinux/decky-init-prefix.log"
     try:
-        log_path.parent.mkdir(parents=True, exist_ok=True)
+        _mkdir_as_user(log_path.parent, user, uid)
         with log_path.open("w", encoding="utf-8", errors="replace") as log_f:
+            if os.geteuid() == 0 and uid != 0:
+                os.fchown(log_f.fileno(), uid, _user_gid(user, uid))
             proc = subprocess.run(
                 run_cmd,
                 env=env,
@@ -474,28 +476,83 @@ def _read_config(user_home: Path, uid: int) -> dict[str, Any]:
         return {}
 
 
+def _user_gid(user: str, uid: int) -> int:
+    if user:
+        try:
+            return pwd.getpwnam(user).pw_gid
+        except KeyError:
+            pass
+    return uid
+
+
+def _chown_path(path: Path, uid: int, gid: int) -> None:
+    if os.geteuid() != 0 or uid == 0:
+        return
+    try:
+        os.chown(path, uid, gid, follow_symlinks=False)
+    except OSError:
+        pass
+
+
+def _missing_dirs(path: Path) -> list[Path]:
+    missing: list[Path] = []
+    cur = path
+    while not cur.exists():
+        missing.append(cur)
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return missing
+
+
+def _chown_created(missing: list[Path], uid: int, gid: int) -> None:
+    if os.geteuid() != 0 or uid == 0 or not missing:
+        return
+    for created in reversed(missing):
+        if created.exists():
+            _chown_path(created, uid, gid)
+
+
+def _mkdir_as_user(path: Path, user: str, uid: int) -> None:
+    missing = _missing_dirs(path)
+    path.mkdir(parents=True, exist_ok=True)
+    if os.geteuid() == 0 and uid != 0 and missing:
+        _chown_created(missing, uid, _user_gid(user, uid))
+
+
+def _chown_patch_results(results: list[Any], user: str, uid: int) -> None:
+    if os.geteuid() != 0 or uid == 0:
+        return
+    gid = _user_gid(user, uid)
+    from wandlinux import patch
+
+    for r in results:
+        p = Path(r.path)
+        _chown_path(p, uid, gid)
+        bak = p.with_name(p.name + patch.BACKUP_SUFFIX)
+        if bak.exists():
+            _chown_path(bak, uid, gid)
+
+
 def _write_config(user: str, user_home: Path, uid: int, data: dict[str, Any]) -> None:
     cfg = _config_path(user_home, uid)
-    cfg.parent.mkdir(parents=True, exist_ok=True)
+    _mkdir_as_user(cfg.parent, user, uid)
     cfg.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    if os.geteuid() == 0:
-        gid = uid
-        if user:
-            try:
-                gid = pwd.getpwnam(user).pw_gid
-            except KeyError:
-                pass
-        os.chown(cfg.parent, uid, gid)
-        os.chown(cfg, uid, gid)
+    gid = _user_gid(user, uid)
+    _chown_path(cfg.parent, uid, gid)
+    _chown_path(cfg, uid, gid)
 
 
 def _chown_tree(root: Path, uid: int, gid: int) -> None:
+    if os.geteuid() != 0 or uid == 0:
+        return
     for dirpath, dirnames, filenames in os.walk(root):
-        os.chown(dirpath, uid, gid)
+        _chown_path(Path(dirpath), uid, gid)
         for name in dirnames:
-            os.chown(os.path.join(dirpath, name), uid, gid)
+            _chown_path(Path(dirpath, name), uid, gid)
         for name in filenames:
-            os.chown(os.path.join(dirpath, name), uid, gid)
+            _chown_path(Path(dirpath, name), uid, gid)
 
 
 class Plugin:
@@ -701,7 +758,7 @@ class Plugin:
         return await self._toggle_patch(appid, prefix_path, undo=True)
 
     async def _toggle_patch(self, appid: str, prefix_path: str, undo: bool) -> dict[str, Any]:
-        _, user_home, _ = _target_user()
+        user, user_home, uid = _target_user()
         if not _ensure_wandlinux_importable(user_home):
             return {"ok": False, "error": "wandlinux package not found"}
         from wandlinux import patch
@@ -712,6 +769,7 @@ class Plugin:
             pfx = _resolve_prefix(appid, prefix_path)
             fn = patch.unpatch_prefix if undo else patch.patch_prefix
             results = fn(pfx, dry_run=False)
+            _chown_patch_results(results, user, uid)
             ok = any(r.status in ("patched", "already-ok", "restored") for r in results)
             return {
                 "ok": ok,
@@ -773,9 +831,11 @@ class Plugin:
         log_dir = user_home / ".local/state/wandlinux"
         log_path: Path | None = None
         try:
-            log_dir.mkdir(parents=True, exist_ok=True)
+            _mkdir_as_user(log_dir, user, uid)
             log_path = log_dir / "decky-attach.log"
             with log_path.open("w+", encoding="utf-8", errors="replace") as log_f:
+                if os.geteuid() == 0 and uid != 0:
+                    os.fchown(log_f.fileno(), uid, _user_gid(user, uid))
                 proc = subprocess.run(
                     run_cmd,
                     env=env,
@@ -920,7 +980,7 @@ class Plugin:
             default_proton: Path | None = None
             if not appid and not prefix_path:
                 compat = user_home / ".local/share/wandlinux/prefix"
-                compat.mkdir(parents=True, exist_ok=True)
+                _mkdir_as_user(compat, user, uid)
                 pfx = compat / "pfx"
                 steam_root: Path | None = None
                 try:
@@ -960,6 +1020,7 @@ class Plugin:
                 pfx = _resolve_prefix(appid, prefix_path)
 
             results = patch.patch_prefix(pfx, dry_run=False)
+            _chown_patch_results(results, user, uid)
             ok = any(r.status in ("patched", "already-ok") for r in results)
             if shared_login:
                 app_dir = "WeMod"
@@ -969,8 +1030,30 @@ class Plugin:
                         app_dir = "Wand"
                 except extract.ExtractError:
                     pass
+                is_root = os.geteuid() == 0 and uid != 0
+                shared_dir = userdata.shared_userdata_dir(app_dir)
+                roaming_list = userdata.roaming_dirs(pfx)
+                missing_shared_parent = _missing_dirs(shared_dir.parent) if is_root else []
+                missing_roaming = (
+                    _missing_dirs(roaming_list[0]) if is_root and roaming_list else []
+                )
                 userdata.link_userdata(pfx, dry_run=False, app_dir=app_dir)
+                if is_root:
+                    gid = _user_gid(user, uid)
+                    _chown_created(missing_shared_parent, uid, gid)
+                    _chown_created(missing_roaming, uid, gid)
+                    _chown_tree(shared_dir, uid, gid)
+                    for roaming in roaming_list:
+                        _chown_path(roaming, uid, gid)
+                        _chown_path(roaming / app_dir, uid, gid)
+            lib_vdf = pfx / "drive_c/Program Files (x86)/Steam/steamapps/libraryfolders.vdf"
+            is_root = os.geteuid() == 0 and uid != 0
+            missing_steamapps = _missing_dirs(lib_vdf.parent) if is_root else []
             prefix.sync_library_folders(pfx, dry_run=False)
+            if is_root:
+                gid = _user_gid(user, uid)
+                _chown_created(missing_steamapps, uid, gid)
+                _chown_path(lib_vdf, uid, gid)
             compat = pfx.parent if pfx.name == "pfx" else pfx
             proton_dir = prefix.proton_for_prefix(pfx)
             proton_name = (
@@ -1202,6 +1285,8 @@ class Plugin:
                 errors.append(str(exc))
 
         err_msg = "; ".join(errors) if errors else None
+        if err_msg and decky:
+            decky.logger.error(f"Update failed: {err_msg}")
         u["error"] = err_msg
         ok = (not errors) and (wand_updated or decky_updated)
         return {
@@ -1214,6 +1299,11 @@ class Plugin:
         }
 
     async def restart_decky(self) -> dict[str, Any]:
+        if os.geteuid() != 0:
+            return {
+                "ok": False,
+                "error": "Restart Decky requires root privileges; reinstall WandLinux once to enable it.",
+            }
         _updater.restart_decky()
         return {"ok": True}
 

@@ -171,7 +171,10 @@ def wemod_pids(
 ) -> list[int]:
     """PIDs of the WeMod processes installed alongside ``wemod_exe``."""
     exe = Path(wemod_exe)
-    dir_marker = _norm(str(exe.parent)) + "/"
+    dir_markers = {
+        _norm(str(exe.parent)) + "/",
+        _norm(str(exe.resolve().parent)) + "/",
+    }
     names = set(WEMOD_BINARIES) | {exe.name.lower()}
     own_pid = os.getpid()
     pids = []
@@ -181,7 +184,7 @@ def wemod_pids(
         joined = _norm(" ".join(argv))
         if MODULE_MARKER in joined:
             continue  # a watcher's own --wemod-exe argument is not a WeMod process
-        if dir_marker not in joined:
+        if not any(marker in joined for marker in dir_markers):
             continue
         if any(
             m.lower() in names
@@ -409,18 +412,56 @@ def watch(
             x11_sync = x11.sync_gamescope_windows
         else:
             x11_sync = lambda _appid, _pids: (0, 0)
+    def _unpack_sync(res: object) -> tuple[int, int]:
+        if isinstance(res, tuple) and len(res) == 2:
+            return int(res[0] or 0), int(res[1] or 0)
+        return (0, 0)
+
     started = clock()
     wemod_seen = False
+    wemod_polls = 0
+    total_tagged = 0
+    missed_logged = False
     seen_game = launch_when_game_runs
     absent_since: float | None = None
     while True:
         current = procs()
         wemods = wemod_pids(wemod_exe, current)
         if wemods:
-            wemod_seen = True
-            x11_sync(appid, wemods)
+            disp_env = os.environ.get("DISPLAY")
+            disp_label = disp_env or "unset"
+            if not wemod_seen:
+                wemod_seen = True
+                print(
+                    f"watch: WeMod detected (pids={wemods}, DISPLAY={disp_label})",
+                    flush=True,
+                )
+            wemod_polls += 1
+            tagged, restored = _unpack_sync(x11_sync(appid, wemods))
+            total_tagged += tagged
+            if tagged:
+                print(
+                    f"watch: tagged {tagged} WeMod window(s) for {appid} (DISPLAY={disp_label})",
+                    flush=True,
+                )
+            if restored:
+                print(
+                    f"watch: restored {restored} IconicState game window(s) for {appid}",
+                    flush=True,
+                )
+            if not missed_logged and total_tagged == 0 and wemod_polls >= 5 and disp_env:
+                missed_logged = True
+                print(
+                    f"watch: no WeMod window tagged yet for {appid} (DISPLAY={disp_env})",
+                    flush=True,
+                )
         elif wemod_seen:
-            x11_sync(appid, [])
+            _tagged, restored = _unpack_sync(x11_sync(appid, []))
+            if restored:
+                print(
+                    f"watch: restored {restored} IconicState game window(s) for {appid}",
+                    flush=True,
+                )
             return 0  # WeMod closed by the user: nothing left to do
         elif clock() - started >= start_timeout:
             return 0  # WeMod never started; give up instead of watching forever

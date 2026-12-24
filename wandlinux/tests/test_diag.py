@@ -241,5 +241,77 @@ class TestBuildBundle(unittest.TestCase):
                 self.assertIn("[REDACTED]", log_body)
 
 
+class TestCollectX11Windows(unittest.TestCase):
+    def test_iterates_sorted_x11_sockets_and_includes_wm_class_without_titles(self):
+        with tempfile.TemporaryDirectory() as d:
+            sock_dir = Path(d)
+            (sock_dir / "X1").touch()
+            (sock_dir / "X0").touch()
+            (sock_dir / "Xnotnum").touch()
+
+            class _FakeLib:
+                def XSetErrorHandler(self, _h):
+                    return 0
+
+                def XCloseDisplay(self, _d):
+                    return 0
+
+                def XInternAtom(self, _d, name, _only):
+                    return {
+                        b"_NET_WM_PID": 1,
+                        b"STEAM_GAME": 2,
+                        b"WM_STATE": 3,
+                        b"WM_CLASS": 4,
+                    }[name]
+
+                def XGetWindowAttributes(self, disp, _win, attrs_ptr):
+                    attrs = attrs_ptr._obj
+                    attrs.map_state = 2
+                    attrs.width = 1280 if disp == 10 else 800
+                    attrs.height = 800 if disp == 10 else 600
+                    attrs.override_redirect = 0
+                    return 1
+
+            fake_lib = _FakeLib()
+            opened_displays = []
+
+            def fake_open(name):
+                opened_displays.append(name)
+                return (fake_lib, 10 if name == ":0" else 20)
+
+            def fake_top_level(_lib, disp):
+                return [0x100] if disp == 10 else [0x200]
+
+            def fake_cardinal(_lib, disp, _win, atom):
+                if disp == 10:
+                    return {1: 111, 2: None, 3: 1}[atom]
+                return {1: 222, 2: 204360, 3: 1}[atom]
+
+            def fake_str_list(_lib, disp, _win, _atom):
+                return ("steam",) if disp == 10 else ("wemod.exe", "wemod.exe")
+
+            with mock.patch.object(diag.x11, "_open_display", side_effect=fake_open), \
+                 mock.patch.object(diag.x11, "_top_level_windows", side_effect=fake_top_level), \
+                 mock.patch.object(diag.x11, "_get_cardinal_prop", side_effect=fake_cardinal), \
+                 mock.patch.object(diag.x11, "_get_string_list_prop", side_effect=fake_str_list):
+                out = diag.collect_x11_windows(sockets_dir=sock_dir)
+
+            self.assertEqual(opened_displays, [":0", ":1"])
+            self.assertIn("=== DISPLAY=:0 ===", out)
+            self.assertIn("=== DISPLAY=:1 ===", out)
+            self.assertIn("wid=0x100 pid=111 wm_class=steam STEAM_GAME=None", out)
+            self.assertIn("wid=0x200 pid=222 wm_class=wemod.exe,wemod.exe STEAM_GAME=204360", out)
+            self.assertNotIn("title=", out)
+            self.assertNotIn("WM_NAME", out)
+
+    def test_unset_display_without_sockets(self):
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(
+                diag.collect_x11_windows(sockets_dir=Path(d) / "missing"),
+                "X11 unavailable: DISPLAY is unset.\n",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

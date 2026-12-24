@@ -19,6 +19,7 @@ PROP_MODE_REPLACE = 0
 NORMAL_STATE = 1
 ICONIC_STATE = 3
 MIN_GAME_WINDOW_SIZE = 200
+WEMOD_WM_CLASSES = frozenset({"wemod.exe", "wand.exe", "wemod", "wand"})
 
 _XERROR_CB = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
 _IGNORE_XERROR = _XERROR_CB(lambda _disp, _err: 0)
@@ -210,14 +211,53 @@ def _get_cardinal_prop(lib: ctypes.CDLL, disp: int, win: int, prop_atom: int) ->
             lib.XFree(prop_ptr)
 
 
+def _get_string_list_prop(
+    lib: ctypes.CDLL, disp: int, win: int, prop_atom: int
+) -> tuple[str, ...]:
+    """Read a null-separated 8-bit window property (e.g. ``WM_CLASS``)."""
+    actual_type = ctypes.c_ulong()
+    actual_format = ctypes.c_int()
+    nitems = ctypes.c_ulong()
+    bytes_after = ctypes.c_ulong()
+    prop_ptr = ctypes.c_void_p()
+    status = lib.XGetWindowProperty(
+        disp,
+        win,
+        prop_atom,
+        0,
+        256,
+        0,
+        ANY_PROPERTY_TYPE,
+        ctypes.byref(actual_type),
+        ctypes.byref(actual_format),
+        ctypes.byref(nitems),
+        ctypes.byref(bytes_after),
+        ctypes.byref(prop_ptr),
+    )
+    try:
+        if status != 0 or not prop_ptr.value or actual_format.value != 8 or nitems.value < 1:
+            return ()
+        raw = ctypes.string_at(prop_ptr.value, nitems.value)
+        return tuple(
+            s
+            for part in raw.split(b"\x00")
+            if (s := part.decode("utf-8", errors="replace").strip().lower())
+        )
+    finally:
+        if prop_ptr.value:
+            lib.XFree(prop_ptr)
+
+
 def tag_wemod_windows(
     appid: int,
     wemod_pids: Iterable[int],
     display: str | None = None,
+    *,
+    allow_class_only: bool = False,
 ) -> int:
     """Tag mapped top-level WeMod windows with ``STEAM_GAME = appid``."""
     pid_set = set(wemod_pids)
-    if not pid_set:
+    if not pid_set and not allow_class_only:
         return 0
     opened = _open_display(display)
     if opened is None:
@@ -225,20 +265,30 @@ def tag_wemod_windows(
     lib, disp = opened
     prev_handler = lib.XSetErrorHandler(_IGNORE_XERROR)
     tagged = 0
+    steam_class = f"steam_app_{appid}"
     try:
         a_pid = lib.XInternAtom(disp, b"_NET_WM_PID", 0)
         a_steam_game = lib.XInternAtom(disp, b"STEAM_GAME", 0)
+        a_wm_class = lib.XInternAtom(disp, b"WM_CLASS", 0)
         for win in _top_level_windows(lib, disp):
             attrs = XWindowAttributes()
             if not lib.XGetWindowAttributes(disp, win, ctypes.byref(attrs)):
                 continue
             if attrs.map_state == 0 or attrs.override_redirect != 0:
                 continue
-            pid = _get_cardinal_prop(lib, disp, win, a_pid)
-            if pid not in pid_set:
-                continue
             if _get_cardinal_prop(lib, disp, win, a_steam_game) == appid:
                 continue
+            pid = _get_cardinal_prop(lib, disp, win, a_pid)
+            if pid not in pid_set:
+                wm_classes = _get_string_list_prop(lib, disp, win, a_wm_class)
+                class_match = any(c in WEMOD_WM_CLASSES for c in wm_classes)
+                steam_app_match = (
+                    steam_class in wm_classes
+                    and attrs.width >= MIN_GAME_WINDOW_SIZE
+                    and attrs.height >= MIN_GAME_WINDOW_SIZE
+                )
+                if not (class_match or steam_app_match):
+                    continue
             val = (ctypes.c_ulong * 1)(appid)
             lib.XChangeProperty(
                 disp,
