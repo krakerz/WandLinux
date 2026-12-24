@@ -31,6 +31,7 @@ DEFAULT_INTERVAL = 3.0
 DEFAULT_GRACE = 5.0
 DEFAULT_START_TIMEOUT = 90.0
 KILL_TIMEOUT = 5.0
+STOP_TIMEOUT = 2.0
 DEFAULT_GAME_TIMEOUT = 600.0  # how long to wait for the game before giving up
 GAME_SETTLE = 5.0  # let the game's wineserver finish starting before joining it
 
@@ -191,8 +192,12 @@ def wemod_pids(
     return pids
 
 
-def kill_pids(pids: list[int], kill=os.kill) -> None:
-    """SIGTERM, then SIGKILL anything still alive after ``KILL_TIMEOUT``."""
+def kill_pids(
+    pids: list[int],
+    kill=os.kill,
+    timeout: float = KILL_TIMEOUT,
+) -> None:
+    """SIGTERM, then SIGKILL anything still alive after ``timeout``."""
     if not pids:
         return
     for pid in pids:
@@ -200,7 +205,7 @@ def kill_pids(pids: list[int], kill=os.kill) -> None:
             kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
-    deadline = time.monotonic() + KILL_TIMEOUT
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         alive = []
         for pid in pids:
@@ -219,6 +224,91 @@ def kill_pids(pids: list[int], kill=os.kill) -> None:
             kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+
+
+_WRAPPER_BINS = ("bwrap", "flatpak", "protontricks-launch", "umu-run")
+
+
+def stale_pids(
+    wemod_exe: str | os.PathLike | None = None,
+    procs: list[tuple[int, tuple[str, ...]]] | None = None,
+) -> tuple[list[int], list[int], list[int]]:
+    """Classify running WandLinux/WeMod processes as ``(watchers, apps, wrappers)``."""
+    dir_marker: str | None = None
+    names = set(WEMOD_BINARIES)
+    if wemod_exe is not None:
+        exe = Path(wemod_exe)
+        dir_marker = _norm(str(exe.parent)) + "/"
+        names.add(exe.name.lower())
+    own_pid = os.getpid()
+    watchers: list[int] = []
+    apps: list[int] = []
+    wrappers: list[int] = []
+    for pid, argv in (procs if procs is not None else processes()):
+        if pid == own_pid or not argv:
+            continue
+        if any(_norm(tok) == MODULE_MARKER for tok in argv):
+            watchers.append(pid)
+            continue
+        joined = _norm(" ".join(argv))
+        path_match = (dir_marker is not None and dir_marker in joined) or "/wandlinux/" in joined
+        if not path_match:
+            continue
+        if not any(
+            m.lower() in names
+            for tok in argv
+            for m in _EXE_NAME_RE.findall(_norm(tok))
+        ):
+            continue
+        head_bin = _norm(argv[0]).rsplit("/", 1)[-1]
+        m0 = _EXE_END_RE.search(_norm(argv[0]))
+        if m0 and _norm(argv[0])[: m0.end()].lstrip('"').rsplit("/", 1)[-1] == "steam.exe":
+            continue
+        is_wrapper = head_bin in _WRAPPER_BINS or any(
+            (nt := _norm(tok)) == "protontricks-launch" or nt.endswith("/protontricks-launch")
+            for tok in argv[:4]
+        )
+        if is_wrapper:
+            wrappers.append(pid)
+        else:
+            apps.append(pid)
+    return watchers, apps, wrappers
+
+
+def stop_existing(
+    wemod_exe: str | os.PathLike | None = None,
+    *,
+    procs=processes,
+    kill=os.kill,
+    timeout: float = STOP_TIMEOUT,
+    dry_run: bool = False,
+) -> dict[str, list[int]]:
+    """Stop existing WandLinux watchers, WeMod apps, and their wrappers."""
+    watchers, apps, wrappers = stale_pids(wemod_exe, procs())
+    result = {"watchers": watchers, "apps": apps, "wrappers": wrappers}
+    if not dry_run:
+        for group in (watchers, apps, wrappers):
+            kill_pids(group, kill=kill, timeout=timeout)
+    return result
+
+
+def format_stop_summary(result: dict[str, list[int]], dry_run: bool = False) -> str:
+    """Format a compact one-line summary of ``stop_existing()`` results."""
+    n_watchers = len(result.get("watchers", ()))
+    n_apps = len(result.get("apps", ()))
+    n_wrappers = len(result.get("wrappers", ()))
+    total = n_watchers + n_apps + n_wrappers
+    if total == 0:
+        return "no running WeMod/WandLinux processes"
+    parts: list[str] = []
+    if n_watchers:
+        parts.append(f"{n_watchers} watcher(s)")
+    if n_apps:
+        parts.append(f"{n_apps} wemod")
+    if n_wrappers:
+        parts.append(f"{n_wrappers} wrapper(s)")
+    verb = "would stop" if dry_run else "stopped"
+    return f"{verb} {total} process(es) ({', '.join(parts)})"
 
 
 def watcher_running(
@@ -303,6 +393,9 @@ def watch(
             from . import launch
 
             launcher = launch.launch_wemod
+        stopped = stop_existing(wemod_exe, procs=procs, kill=kill)
+        if any(stopped.values()):
+            print(f"watch: {format_stop_summary(stopped)}", flush=True)
         print(f"watch: game {appid} detected; launching {wemod_exe}", flush=True)
         try:
             launcher(appid, wemod_exe, [])

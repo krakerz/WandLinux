@@ -121,6 +121,34 @@ class CliTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("shared login: [dry-run]", out)
 
+    def test_attach_dry_run_prints_flatpak_command_when_selected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            make_prefix(root)
+            with mock.patch(
+                "wandlinux.launch.find_protontricks_launch",
+                return_value=[
+                    "flatpak",
+                    "run",
+                    "--command=protontricks-launch",
+                    "com.github.Matoking.protontricks",
+                ],
+            ):
+                rc, out, _ = run_cli(
+                    [
+                        "attach",
+                        "--dry-run",
+                        "--appid",
+                        "42",
+                        "--steam-root",
+                        str(root),
+                        "--no-shared-login",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertIn("[4/4] launch: flatpak run --command=protontricks-launch ", out)
+            self.assertIn(" com.github.Matoking.protontricks --appid 42 ", out)
+
     def test_attach_launch_error(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -347,6 +375,68 @@ class CliTests(unittest.TestCase):
             rc, out, err = run_cli(["gui"])
         self.assertEqual(rc, 1)
         self.assertIn("tkinter", err)
+
+    def test_stop_dry_run_and_extract_error_without_dir(self):
+        fake_res = {"watchers": [10], "apps": [20], "wrappers": []}
+        with mock.patch.object(
+            cli, "_wemod_exe", side_effect=cli.extract.ExtractError("not set up")
+        ), mock.patch.object(
+            cli.watch, "stop_existing", return_value=fake_res
+        ) as stop_mock:
+            rc, out, err = run_cli(["stop", "--dry-run"])
+        self.assertEqual(rc, 0, err)
+        stop_mock.assert_called_once_with(None, dry_run=True)
+        self.assertIn("would stop 2 process(es) (1 watcher(s), 1 wemod)", out)
+
+    def test_stop_with_explicit_dir_propagates_extract_error(self):
+        with mock.patch.object(
+            cli, "_wemod_exe", side_effect=cli.extract.ExtractError("bad dir")
+        ):
+            rc, _out, err = run_cli(["stop", "--dir", "/nonexistent"])
+        self.assertEqual(rc, 1)
+        self.assertIn("bad dir", err)
+
+    def test_prepare_calls_stop_existing_for_attach_and_steam(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cd, pfx = make_prefix(root)
+            fake_exe = Path("/opt/wandlinux/wemod-11/WeMod.exe")
+            with mock.patch.object(cli, "_wemod_exe", return_value=fake_exe), \
+                 mock.patch.object(
+                     cli.watch,
+                     "stop_existing",
+                     return_value={"watchers": [], "apps": [200], "wrappers": []},
+                 ) as stop_mock:
+                rc_attach, out_attach, err_attach = run_cli(
+                    ["--dry-run", "attach", "--no-shared-login", "--prefix", str(pfx),
+                     "--proton", str(root)]
+                )
+            self.assertEqual(rc_attach, 0, err_attach)
+            stop_mock.assert_called_once_with(fake_exe, dry_run=True)
+            self.assertIn("[dry-run] cleanup: would stop 1 process(es) (1 wemod)", out_attach)
+
+            with mock.patch.object(cli, "_wemod_exe", return_value=fake_exe), \
+                 mock.patch.dict(os.environ, {"STEAM_COMPAT_DATA_PATH": str(cd)}), \
+                 mock.patch.object(
+                     cli.watch,
+                     "stop_existing",
+                     return_value={"watchers": [101], "apps": [], "wrappers": []},
+                 ) as stop_mock:
+                rc_steam, out_steam, err_steam = run_cli(
+                    ["--dry-run", "steam", "--no-shared-login", "--", "game"]
+                )
+            self.assertEqual(rc_steam, 0, err_steam)
+            stop_mock.assert_called_once_with(fake_exe, dry_run=True)
+            self.assertIn("[dry-run] cleanup: would stop 1 process(es) (1 watcher(s))", out_steam)
+
+    def test_diag_writes_bundle_and_prints_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            out_file = Path(d) / "diag.tar.gz"
+            with mock.patch.object(cli.diag, "build_bundle", return_value=out_file) as build_mock:
+                rc, out, err = run_cli(["diag", "--out", str(out_file), "--appid", "42"])
+            self.assertEqual(rc, 0, err)
+            build_mock.assert_called_once_with(str(out_file), appid="42")
+            self.assertEqual(out.strip(), f"debug bundle saved: {out_file}")
 
 
 if __name__ == "__main__":

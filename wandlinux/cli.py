@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, extract, launch, patch, prefix, userdata, watch, x11
+from . import __version__, diag, extract, launch, patch, prefix, userdata, watch, x11
 
 
 def _split_dashdash(argv: list[str]) -> tuple[list[str], list[str]]:
@@ -90,6 +90,21 @@ def build_parser() -> argparse.ArgumentParser:
     for name, hlp in (("patch", "patch mscorlib only"), ("unpatch", "restore mscorlib backups")):
         sp = sub.add_parser(name, help=hlp, parents=[common])
         prefix_opts(sp, appid_required=False)
+    sp_stop = sub.add_parser(
+        "stop", parents=[common], help="stop running WeMod/WandLinux processes"
+    )
+    sp_stop.add_argument("--dir", help="shared WeMod/Wand dir (default: newest installed)")
+    sp_diag = sub.add_parser(
+        "diag", parents=[common], help="save an anonymized debug bundle (.tar.gz)"
+    )
+    sp_diag.add_argument(
+        "--out",
+        help="output .tar.gz path (default: ~/wandlinux-debug-<timestamp>.tar.gz)",
+    )
+    sp_diag.add_argument(
+        "--appid",
+        help="optional Steam AppID to focus process/env capture",
+    )
     sub.add_parser("gui", help="open the graphical interface (needs tkinter)")
     return p
 
@@ -157,12 +172,43 @@ def _prepare(
             pfx, getattr(args, "steam_root", None), dry_run=dry
         )
         say("  steam libraries: " + sync_msg)
-    cmd = launch.build_umu_command(exe, extra) if umu else launch.build_command(appid, exe, extra)
+    if umu:
+        cmd = launch.build_umu_command(exe, extra)
+    else:
+        launcher = launch.find_protontricks_launch()
+        fp_args = None
+        if launcher and launcher[0] == "flatpak":
+            steam_root = getattr(args, "steam_root", None)
+            resolved_steam = Path(steam_root) if steam_root else None
+            if resolved_steam is None:
+                try:
+                    resolved_steam = prefix.find_steam_root()
+                except prefix.PrefixError:
+                    resolved_steam = None
+            env = launch.launch_env(exe)
+            if str(appid).isdigit():
+                env.setdefault("SteamAppId", str(appid))
+                env.setdefault("SteamGameId", str(appid))
+            fp_args = launch.flatpak_run_args(
+                exe,
+                env,
+                steam_root=resolved_steam,
+                wine_prefix=pfx,
+            )
+        cmd = launch.build_command(
+            appid, exe, extra, launcher=launcher, flatpak_args=fp_args
+        )
     say("[4/4] launch: " + " ".join(cmd))
     if umu:
         say(f"  umu: WINEPREFIX={pfx} PROTONPATH={umu[0]}")
     game_exe = getattr(args, "game_exe", None)
     marker = watch.exe_marker(game_exe) if game_exe else None
+    stopped = watch.stop_existing(exe, dry_run=dry)
+    if any(stopped.values()):
+        say(
+            ("  [dry-run] cleanup: " if dry else "  cleanup: ")
+            + watch.format_stop_summary(stopped, dry_run=dry)
+        )
     if dry:
         say("  [dry-run] not launching")
         return 0
@@ -310,6 +356,24 @@ def cmd_patch(args, undo: bool, say=_say) -> int:
     return 0 if _report(fn(pfx, args.dry_run), say) else 1
 
 
+def cmd_stop(args, say=_say) -> int:
+    try:
+        exe = _wemod_exe(args.dir)
+    except extract.ExtractError:
+        if args.dir:
+            raise
+        exe = None
+    res = watch.stop_existing(exe, dry_run=args.dry_run)
+    say(watch.format_stop_summary(res, dry_run=args.dry_run))
+    return 0
+
+
+def cmd_diag(args, say=_say) -> int:
+    path = diag.build_bundle(args.out, appid=args.appid)
+    say(f"debug bundle saved: {path}")
+    return 0
+
+
 def cmd_gui(say=_say) -> int:
     """Open the tkinter GUI (tkinter imported lazily, never at module level)."""
     try:
@@ -339,6 +403,10 @@ def main(argv: list[str] | None = None, say=None) -> int:
             return cmd_attach(args, list(args.extra) + tail, say)
         if args.cmd == "steam":
             return cmd_steam(args, list(args.command) + tail)
+        if args.cmd == "stop":
+            return cmd_stop(args, say)
+        if args.cmd == "diag":
+            return cmd_diag(args, say)
         if args.cmd == "gui":
             return cmd_gui(say)
         return cmd_patch(args, args.cmd == "unpatch", say)
