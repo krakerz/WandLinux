@@ -696,6 +696,84 @@ class FlatpakLaunchTests(unittest.TestCase):
             )
             self.assertNotIn("WINEDLLOVERRIDES", env)
 
+    def _slr_dirs(self, root, exe_name="WeMod.exe", dll_head=b"\x0e\x1f\xba\x0e"):
+        """Fake build, Proton and compatdata; ``dll_head`` follows the D3D DLLs' DOS header."""
+        exe = root / "build" / exe_name
+        proton = root / "Proton 11.0"
+        compat_dir = root / "compatdata/204360"
+        system32 = compat_dir / "pfx/drive_c/windows/system32"
+        for d in (exe.parent, proton, system32):
+            d.mkdir(parents=True)
+        exe.write_bytes(b"MZ")
+        if dll_head is not None:
+            for name in ("d3d11.dll", "dxgi.dll"):
+                (system32 / name).write_bytes(b"MZ".ljust(0x40, b"\0") + dll_head)
+        return exe, proton, compat_dir, system32
+
+    def _slr_overrides(self, root, dirs, env):
+        exe, proton, compat_dir, _ = dirs
+        return launch.slr_env(
+            compat_dir, proton, exe, 204360, root, env=env, proc_root=root / "proc"
+        ).get("WINEDLLOVERRIDES")
+
+    def test_slr_env_enables_dxvk_for_wemod_11(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            dirs = self._slr_dirs(root)
+            dxvk = launch.DXVK_DLL_OVERRIDES
+            self.assertEqual(self._slr_overrides(root, dirs, {}), dxvk)
+            # What Steam hands the watcher on Bazzite.
+            self.assertEqual(self._slr_overrides(root, dirs, {"WINEDLLOVERRIDES": "dxgi=n"}), dxvk)
+            self.assertEqual(
+                self._slr_overrides(root, dirs, {"WINEDLLOVERRIDES": "dxgi=n;winmm=n"}),
+                "winmm=n;" + dxvk,
+            )
+            self.assertIsNone(self._slr_overrides(root, dirs, {"WANDLINUX_D3D": "builtin"}))
+
+    def test_slr_env_wand_12_keeps_builtin_d3d(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            dirs = self._slr_dirs(root, "Wand.exe")
+            self.assertEqual(self._slr_overrides(root, dirs, {}), launch.WAND_DLL_OVERRIDES)
+            self.assertEqual(
+                self._slr_overrides(root, dirs, {"WANDLINUX_D3D": "dxvk"}),
+                launch.DXVK_DLL_OVERRIDES,
+            )
+
+    def test_prefix_has_dxvk(self):
+        for head, expected in (
+            (b"\x0e\x1f\xba\x0e", True),
+            (b"Wine builtin DLL\0", False),
+            (b"Wine placeholder DLL\0", False),
+            (None, False),
+        ):
+            with self.subTest(head=head), tempfile.TemporaryDirectory() as t:
+                system32 = self._slr_dirs(Path(t), dll_head=head)[3]
+                pfx = Path(t) / "compatdata/204360/pfx"
+                self.assertEqual(launch._prefix_has_dxvk(pfx), expected)
+                (system32 / "dxgi.dll").unlink(missing_ok=True)
+                self.assertFalse(launch._prefix_has_dxvk(pfx))
+
+    def test_launch_slr_disables_gpu_only_without_dxvk(self):
+        for exe_name, head, extra, count in (
+            ("WeMod.exe", b"\x0e\x1f\xba\x0e", [], 0),
+            ("WeMod.exe", b"Wine builtin DLL\0", [], 1),
+            ("WeMod.exe", b"Wine builtin DLL\0", ["--disable-gpu"], 1),
+            ("Wand.exe", b"Wine builtin DLL\0", [], 0),
+        ):
+            with (
+                self.subTest(exe=exe_name, head=head, extra=extra),
+                tempfile.TemporaryDirectory() as t,
+                mock.patch("wandlinux.launch._spawn") as spawn,
+                mock.patch.dict("os.environ", {}, clear=True),
+            ):
+                root = Path(t)
+                exe, proton, compat_dir, _ = self._slr_dirs(root, exe_name, head)
+                launch.launch_wemod_slr(
+                    root / "entry", compat_dir, proton, exe, 204360, root, extra
+                )
+                self.assertEqual(spawn.call_args[0][0].count("--disable-gpu"), count)
+
     def test_slr_steam_target_and_launch_priority(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
@@ -716,6 +794,10 @@ class FlatpakLaunchTests(unittest.TestCase):
             pfx = steam_root / "steamapps/compatdata/204360/pfx"
             pfx.mkdir(parents=True)
             (pfx.parent / "version").write_text("11.0")
+            system32 = pfx / "drive_c/windows/system32"
+            system32.mkdir(parents=True)
+            for name in ("d3d11.dll", "dxgi.dll"):
+                (system32 / name).write_bytes(b"MZ")
             exe = root / "wandlinux/wemod-11/WeMod.exe"
             exe.parent.mkdir(parents=True)
             exe.write_bytes(b"MZ")

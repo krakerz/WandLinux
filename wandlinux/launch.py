@@ -97,9 +97,10 @@ _SCRUB_PREFIXES = (
 _VK_LAYERS_DISABLE = "~all~"
 _VK_LAYERS_ALLOW = "VK_LAYER_MESA_device_select"
 
-# Steam/Bazzite exports WINEDLLOVERRIDES=dxgi=n for games; inherited by
-# watch.py -> WeMod, it causes Proton 11.0 to abort on unimplemented
+# Steam/Bazzite exports WINEDLLOVERRIDES=dxgi=n for games. Inherited alone, it
+# pairs DXVK's dxgi with Wine's builtin d3d11, which aborts on the missing
 # dxgi.dll.DXGID3D10CreateDevice and crash-loops WeMod's Chromium GPU process.
+# The launch path sets d3d11 and dxgi together instead (DXVK_DLL_OVERRIDES).
 _SCRUB_DLL_OVERRIDES = frozenset({"dxgi"})
 
 
@@ -156,6 +157,33 @@ def clean_env(env: dict[str, str] | None = None) -> dict[str, str]:
 # builtin wined3d renders fine. Verified: a plain-Wine prefix works, the Proton
 # prefix does not. The override is per-process, so the game keeps DXVK.
 WAND_DLL_OVERRIDES = "d3d11,d3d10core,d3d9,dxgi=b"
+
+# WeMod 11.x is the opposite: it needs DXVK. protontricks sets these overrides
+# itself, but `proton runinprefix` skips Proton's setup_prefix(), the only place
+# that enables DXVK. WeMod then gets Wine's builtin wined3d and its window stays
+# white under Proton 11.0.
+DXVK_DLL_OVERRIDES = "d3d11,d3d10core,d3d9,dxgi=n"
+
+
+def _wants_dxvk(wemod_exe: Path, env: dict[str, str]) -> bool:
+    """True if this build should render through DXVK (``WANDLINUX_D3D`` overrides)."""
+    flavor = extract.detect_flavor(Path(wemod_exe).parent)
+    return env.get("WANDLINUX_D3D", "builtin" if flavor == "wand" else "dxvk") == "dxvk"
+
+
+def _prefix_has_dxvk(wine_prefix: Path) -> bool:
+    """True if the prefix's d3d11 and dxgi are DXVK, not Wine's own (PROTON_USE_WINED3D)."""
+    for name in ("d3d11.dll", "dxgi.dll"):
+        try:
+            with open(wine_prefix / "drive_c/windows/system32" / name, "rb") as f:
+                head = f.read(0x60)
+        except OSError:
+            return False
+        # Wine marks its own DLLs right after the DOS header:
+        # "Wine builtin DLL" or "Wine placeholder DLL".
+        if not head.startswith(b"MZ") or head[0x40:].startswith(b"Wine "):
+            return False
+    return True
 
 
 def launch_env(wemod_exe: Path, env: dict[str, str] | None = None) -> dict[str, str]:
@@ -437,6 +465,9 @@ def slr_env(
 ) -> dict[str, str]:
     """Environment for host Steam Linux Runtime ``_v2-entry-point`` + ``proton runinprefix``."""
     out = launch_env(wemod_exe, env)
+    if _wants_dxvk(wemod_exe, out) and _prefix_has_dxvk(compat_dir / "pfx"):
+        prev = out.get("WINEDLLOVERRIDES")
+        out["WINEDLLOVERRIDES"] = f"{prev};{DXVK_DLL_OVERRIDES}" if prev else DXVK_DLL_OVERRIDES
     out.pop("WINEPREFIX", None)
     out.pop("UMU_ID", None)
     xa = out.get("XAUTHORITY")
@@ -511,11 +542,17 @@ def launch_wemod_slr(
     """Start WeMod in a Steam Proton prefix via Steam Linux Runtime ``_v2-entry-point``."""
     if not Path(wemod_exe).is_file():
         raise LaunchError(f"WeMod.exe not found: {wemod_exe} (run `wandlinux setup`)")
-    return _spawn(
-        build_slr_command(entry_point, proton, wemod_exe, extra_args or []),
-        slr_env(compat_dir, proton, wemod_exe, appid, steam_root),
-        grace_seconds,
-    )
+    env = slr_env(compat_dir, proton, wemod_exe, appid, steam_root)
+    args = list(extra_args or [])
+    if (
+        "--disable-gpu" not in args
+        and _wants_dxvk(wemod_exe, env)
+        and not _prefix_has_dxvk(compat_dir / "pfx")
+    ):
+        # No DXVK in the prefix: wined3d would leave the window white, but
+        # Chromium's software renderer still draws it.
+        args.append("--disable-gpu")
+    return _spawn(build_slr_command(entry_point, proton, wemod_exe, args), env, grace_seconds)
 
 
 def umu_steam_target(

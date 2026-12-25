@@ -181,8 +181,14 @@ def run(say) -> int:
         pass
     App(root)
     root.title(f"WandLinux {__version__}")
-    root.geometry("920x680")
-    root.minsize(780, 580)
+    # Tall enough for the Play tab with the current fonts, but never off-screen.
+    # Hidden while measuring, so the window appears at its final size.
+    root.withdraw()
+    root.update_idletasks()
+    height = min(max(680, root.winfo_reqheight()), root.winfo_screenheight() - 100)
+    root.geometry(f"920x{height}")
+    root.minsize(780, 660)
+    root.deiconify()
     root.protocol("WM_DELETE_WINDOW", root.destroy)
     root.mainloop()
     return 0
@@ -257,7 +263,8 @@ class App:
 
         # Shared output log card
         log_card = ttk.Frame(container, style="Card.TFrame", padding=10)
-        log_card.pack(fill=tk.X, expand=False, pady=(10, 6))
+        # Packed before the tabs, so a short window shrinks the tab and not the log.
+        log_card.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 6), before=self._tab_host)
         log_head = ttk.Frame(log_card, style="Card.TFrame")
         log_head.pack(fill=tk.X, pady=(0, 6))
         ttk.Label(log_head, text="Output", style="Section.TLabel").pack(side=tk.LEFT)
@@ -290,7 +297,7 @@ class App:
 
         # Status bar
         self.status = ttk.Label(container, text="Ready", style="Muted.TLabel", anchor=tk.W)
-        self.status.pack(fill=tk.X, pady=(2, 0))
+        self.status.pack(side=tk.BOTTOM, fill=tk.X, pady=(2, 0), before=log_card)
 
     def _build_play_tab(self, frame: ttk.Frame):
         top = ttk.Frame(frame)
@@ -315,14 +322,15 @@ class App:
         tree_scroll = ttk.Scrollbar(tree_wrap, command=self.tree.yview)
         self.tree.configure(yscrollcommand=tree_scroll.set)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        tree_scroll.pack(side=tk.RIGHT, fill=tk.Y, before=self.tree)
         self.tree.tag_configure("running", foreground=SUCCESS)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.tree.bind("<Double-1>", lambda _e: self._launch())
 
         # Options card
         opts_card = ttk.Frame(frame, style="Card.TFrame", padding=(12, 10))
-        opts_card.pack(fill=tk.X, pady=(0, 10))
+        # Packed before the list: only the list (which scrolls) gives up height.
+        opts_card.pack(side=tk.BOTTOM, fill=tk.X, pady=(0, 10), before=tree_wrap)
 
         row1 = ttk.Frame(opts_card, style="Card.TFrame")
         row1.pack(fill=tk.X, pady=(0, 8))
@@ -346,7 +354,7 @@ class App:
 
         # Action bar
         btns = ttk.Frame(frame)
-        btns.pack(fill=tk.X)
+        btns.pack(side=tk.BOTTOM, fill=tk.X, before=opts_card)
         self.launch_btn = ttk.Button(btns, text="Launch WeMod", style="Accent.TButton", command=self._launch)
         self.launch_btn.pack(side=tk.LEFT, padx=(0, 8))
         self.patch_btn = ttk.Button(btns, text="Patch mscorlib", command=self._patch)
