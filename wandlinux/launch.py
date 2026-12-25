@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -553,6 +554,50 @@ def launch_wemod_slr(
         # Chromium's software renderer still draws it.
         args.append("--disable-gpu")
     return _spawn(build_slr_command(entry_point, proton, wemod_exe, args), env, grace_seconds)
+
+
+def run_in_prefix(
+    appid: str | int,
+    wemod_exe: Path,
+    args: list[str],
+    steam_root: str | os.PathLike | None = None,
+    timeout: float = 15.0,
+) -> tuple[int, str] | None:
+    """Run one of Wine's console tools in the running game's Wine session.
+
+    Returns ``(exit code, stdout)``, or None if it can't start or doesn't finish.
+    """
+    try:
+        root = prefix.find_steam_root(steam_root)
+        pfx = prefix.find_prefix(str(appid), root)
+    except prefix.PrefixError:
+        return None
+    proton = prefix.resolve_proton(appid=str(appid), wine_prefix=pfx, steam_root=root)
+    target = slr_steam_target(appid, pfx, proton, None, steam_root=root)
+    if target is None:
+        return None
+    entry_point, compat_dir, proton, root = target
+    env = slr_env(compat_dir, proton, wemod_exe, appid, root)
+    env["PROTON_LOG"] = "0"  # Proton would replace the game's own log
+    cmd = [str(entry_point), "--verb=run", "--", str(proton / "proton"), "runinprefix", *args]
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        return None
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        return None
+    return proc.returncode, out.replace(b"\0", b"").decode("utf-8", "replace")
 
 
 def umu_steam_target(

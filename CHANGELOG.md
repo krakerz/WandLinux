@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.7] - 2026-12-25
+
+### Fixed
+
+- `wandlinux/reporters.py`, `wandlinux/watch.py`: WeMod sometimes attached to a
+  game's crash reporter instead of the game ("Failed to detect Unity backend" in
+  Cinderia). WeMod picks the process that uses the most memory, but Wine Mono
+  reads the memory of the Linux process that has the same ID. The watcher now
+  closes `crashpad_handler.exe` or `UnityCrashHandler32/64.exe` in the game's
+  folder when its ID clashes like that, before WeMod starts and when a new one
+  appears later. All other crash reporters keep running.
+- `wandlinux/watch.py`: a `crashpad_handler.exe` that outlives the game no longer
+  counts as the game, so WeMod closes on time.
+
 ## [1.2.6] - 2026-12-25
 
 ### Fixed

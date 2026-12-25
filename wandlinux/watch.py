@@ -24,7 +24,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import prefix
+from . import prefix, reporters
 
 MODULE_MARKER = "wandlinux.watch"
 DEFAULT_INTERVAL = 3.0
@@ -82,7 +82,6 @@ def configured_launch_delay(default: float = GAME_SETTLE) -> float:
 WEMOD_BINARIES = ("wemod.exe", "wemodauxiliaryservice.exe", "wand.exe")
 
 _INSTALLDIR_RE = re.compile(r'"installdir"\s+"((?:[^"\\]|\\.)*)"')
-_EXE_END_RE = re.compile(r'\.exe(?=$|[\s"])', re.IGNORECASE)
 _EXE_NAME_RE = re.compile(r'([^/\\\s"]+\.exe)(?=$|[\s"])', re.IGNORECASE)
 
 
@@ -153,20 +152,33 @@ def _matching(procs: list[tuple[int, tuple[str, ...]]], marker: str) -> list[int
     needle = _norm(marker)
     pids = []
     for pid, argv in procs:
-        if not argv:
-            continue
-        argv0 = _norm(argv[0])
-        m = _EXE_END_RE.search(argv0)
-        if not m:
-            continue
-        exe_path = argv0[: m.end()].lstrip('"')
-        if needle not in exe_path:
+        exe_path = reporters.exe_path(argv)
+        if exe_path is None or needle not in exe_path:
             continue
         name = exe_path.rsplit("/", 1)[-1]
-        if name == "steam.exe" or name.startswith("unitycrashhandler"):
+        if name == "steam.exe" or name in reporters.REPORTER_EXES:
             continue
         pids.append(pid)
     return pids
+
+
+def crash_reporters(
+    procs: list[tuple[int, tuple[str, ...]]], marker: str
+) -> dict[int, str]:
+    """Linux PID -> exe name of the crash reporters in the running game's folder."""
+    games = set(_matching(procs, marker))
+    if not games:
+        return {}
+    paths = {pid: reporters.exe_path(argv) for pid, argv in procs}
+    folders = {paths[pid].rsplit("/", 1)[0] + "/" for pid in games}
+    root = _norm(marker) + "/"
+    out: dict[int, str] = {}
+    for pid, path in paths.items():
+        if path is None or path.rsplit("/", 1)[-1] not in reporters.REPORTER_EXES:
+            continue
+        if root in path or any(path.startswith(folder) for folder in folders):
+            out[pid] = path.rsplit("/", 1)[-1]
+    return out
 
 
 def wemod_pids(
@@ -268,8 +280,7 @@ def stale_pids(
         ):
             continue
         head_bin = _norm(argv[0]).rsplit("/", 1)[-1]
-        m0 = _EXE_END_RE.search(_norm(argv[0]))
-        if m0 and _norm(argv[0])[: m0.end()].lstrip('"').rsplit("/", 1)[-1] == "steam.exe":
+        if (reporters.exe_path(argv) or "").rsplit("/", 1)[-1] == "steam.exe":
             continue
         is_wrapper = head_bin in _WRAPPER_BINS or any(
             (nt := _norm(tok)) == "protontricks-launch" or nt.endswith("/protontricks-launch")
@@ -348,6 +359,7 @@ def watch(
     launcher=None,
     delay: float | None = None,
     x11_sync=None,
+    reporter_guard=None,
 ) -> int:
     """Poll until the game exits, then close WeMod. Returns a process exit code.
 
@@ -362,6 +374,13 @@ def watch(
             file=sys.stderr,
         )
         return 2
+    if reporter_guard is None and procs is processes:
+        from . import launch as _tools
+
+        reporter_guard = reporters.ReporterGuard(
+            lambda args: _tools.run_in_prefix(appid, Path(wemod_exe), args, steam_root),
+            log=lambda msg: print(f"{_ts()} watch: {msg}", flush=True),
+        )
     if launch_when_game_runs:
         # Steam mode: starting WeMod before the game would make protontricks'
         # Wine start the prefix's wineserver first. Wait for the game (and so
@@ -434,6 +453,8 @@ def watch(
                     )
                 elif _pt is not None:
                     print(f"{_ts()} watch: launch mode={_pt[0]}", flush=True)
+        if reporter_guard is not None:
+            reporter_guard.check(crash_reporters(procs(), marker))
         try:
             launcher(appid, wemod_exe, [])
         except Exception as e:  # noqa: BLE001 - detached; report and stop
@@ -501,6 +522,8 @@ def watch(
         elif clock() - started >= start_timeout:
             print(f"{_ts()} watch: WeMod start timeout; watcher exiting", flush=True)
             return 0  # WeMod never started; give up instead of watching forever
+        if reporter_guard is not None:
+            reporter_guard.check(crash_reporters(current, marker))
         if _matching(current, marker):
             seen_game, absent_since = True, None
         elif seen_game:
