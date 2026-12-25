@@ -75,6 +75,33 @@ class GuiSmokeTests(unittest.TestCase):
             self.assertIn("$ wandlinux attach --appid 42", log_text)
         m.assert_called_once()
 
+    def test_short_window_keeps_log_and_status_visible(self):
+        gui._apply_theme(self.root)
+        # A fixed-size host: window managers may resize the window itself.
+        host = gui.tk.Frame(self.root, width=780, height=660)
+        host.pack_propagate(False)
+        host.place(x=0, y=0)
+        app = gui.App(host)
+        for tab in ("play", "build", "install"):
+            with self.subTest(tab=tab):
+                app._select_tab(tab)
+                self.root.update()
+                self.assertEqual(host.winfo_height(), 660)
+                top = app.status.winfo_rooty() - host.winfo_rooty()
+                self.assertLessEqual(top + app.status.winfo_height(), 660)
+                for widget in (app.log, app.status):
+                    self.assertGreaterEqual(widget.winfo_height(), widget.winfo_reqheight())
+        app._select_tab("build")
+        self.root.update()
+        note = app.build_frame.winfo_children()[-1]
+        self.assertGreaterEqual(note.winfo_height(), note.winfo_reqheight())
+        app._select_tab("play")
+        self.root.update()
+        scroll = app.tree.master.winfo_children()[-1]
+        self.assertGreaterEqual(scroll.winfo_width(), scroll.winfo_reqwidth())
+        self.assertGreaterEqual(app.launch_btn.winfo_height(), app.launch_btn.winfo_reqheight())
+        self.assertGreater(app.tree.winfo_height(), 60)  # heading plus at least one row
+
     def test_no_selection_shows_info(self):
         app = gui.App(self.root)
         with mock.patch.object(tkinter.messagebox, "showinfo") as m:

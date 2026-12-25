@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.6] - 2026-12-25
+
+### Fixed
+
+- `wandlinux/launch.py`: WeMod 11.x opened as a blank white window on systems
+  with Flatpak `protontricks` (such as Bazzite) and Proton 11.0. The Steam
+  Linux Runtime launch (`proton runinprefix`) never enabled DXVK, so WeMod fell
+  back to Wine's builtin D3D. It now gets the same DXVK overrides that
+  `protontricks` sets. In a prefix without DXVK (`PROTON_USE_WINED3D`), WeMod
+  starts with `--disable-gpu` instead. `WANDLINUX_D3D=builtin` turns DXVK off.
+- `wandlinux/gui.py`: at its default size the desktop app squeezed the
+  **Output** box to one line on the Play tab and pushed the status bar out of
+  the window. Only the game list shrinks now when the window is short, and the
+  window opens as tall as its content needs (limited to the screen height).
+- `wandlinux/gui.py`: the game list keeps its scrollbar in a narrow window.
+
+### Changed
+
+- `README.md`: restructured and updated for the 1.x features, with a preview of
+  the desktop app.
+
 ## [1.2.5] - 2026-12-24
 
 ### Fixed

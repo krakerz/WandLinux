@@ -1,262 +1,277 @@
+<div align="center">
+
 # WandLinux
 
-Run genuine WeMod inside a game's Proton prefix on Linux, using Proton's wine-mono to host the trainer.
+**Run genuine WeMod 11.6 next to your Proton games on Linux, on the desktop and in Steam Game Mode, without installing .NET.**
+
+[![Latest Release](https://img.shields.io/github/v/release/krakerz/WandLinux?style=for-the-badge&logo=github&label=Release&color=7EC8E3)](https://github.com/krakerz/WandLinux/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/krakerz/WandLinux/total?style=for-the-badge&label=Downloads&color=4A5A6A)](https://github.com/krakerz/WandLinux/releases)
+[![Platform](https://img.shields.io/badge/Platform-Linux-3DDC84?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/krakerz/WandLinux/releases/latest)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](#dependencies)
+[![License](https://img.shields.io/github/license/krakerz/WandLinux?style=for-the-badge&color=5C7CFA)](LICENSE)
+
+[Installation](#installation) • [Features](#features) • [Building](#building-from-source) • [Usage](#usage) • [Limitations](#limitations) • [FAQ](#faq)
+
+</div>
 
 ## Description
 
-WeMod 11.6 (Electron 34) refuses to start under Proton because wine-mono's `mscorlib.dll` stub reports an old .NET version. WandLinux patches that version field in the game's prefix, links one shared WeMod login across prefixes, and starts WeMod in the same wineserver as the game so it can see it (via `protontricks-launch`, or `umu-run` for standalone prefixes). No .NET install and no prefix download: the targeted wine-mono `mscorlib.dll` stub is the only file changed. Stdlib-only Python 3.11+.
+WeMod refuses to start under Proton because wine-mono, Proton's .NET replacement, reports a .NET version that is too old. WandLinux patches that version number in the game's prefix, then starts WeMod in the same Wine session as the game so it can find and hook it. Your WeMod login is shared between all games.
 
-**Latest version that works: WeMod 11.6.** Newer builds (Wand 12.x) are detected and launched but their window does not render under Proton's Wine; see [WeMod/Wand 12.x status](#wemodwand-12x-status).
+The wine-mono `mscorlib.dll` is the only Proton file it patches. The original is backed up and one command restores it. Besides that, WandLinux links the shared login folder and copies your Steam library list into the prefix, so WeMod finds your installed games.
+
+> [!IMPORTANT]
+> **WeMod 11.6 is the latest version that works.** Wand 12.x starts, but its window stays blank under Proton. See [Limitations](#limitations).
+
+> [!NOTE]
+> WandLinux is not affiliated with WeMod and contains no WeMod files. You supply the WeMod 11.x build yourself.
+
+## Preview
+
+| Play | WeMod build |
+|:---:|:---:|
+| <img src=".github/readme-images/preview-play.png" width="420" alt="WandLinux Play tab listing games and prefixes with the launch and patch buttons" /> | <img src=".github/readme-images/preview-build.png" width="420" alt="WandLinux WeMod build tab showing the installed build and the setup options" /> |
+| Pick a game or prefix and launch WeMod into it | Choose the installed build or set up a new one |
 
 ## Features
 
-- Two modes: attach to a game that is already running, or wrap the game's Steam launch option
+### Launching
+
+- Start WeMod together with a game through its Steam launch option, or attach it to a game that is already running
 - Works with Steam games, non-Steam shortcuts and standalone Proton/umu prefixes
 - One shared WeMod login for all games
-- WeMod closes by itself when the game exits (auto-quit)
-- Reversible: the patched file is backed up and `unpatch` restores it
-- `--dry-run` prints the plan and changes nothing
-- Tkinter GUI (`wandlinux gui`) for launching, patching, setup and install helpers
+- WeMod closes by itself when the game exits
+- Native and Flatpak protontricks are both supported
+- Overlays, frame generation and Vulkan layers stay on the game and are kept away from WeMod
+- `--dry-run` shows what would happen and changes nothing
+
+### Desktop app
+
+- `wandlinux gui` lists running and known games, launches WeMod, patches or restores a prefix, and sets up the WeMod build
+
+### Decky plugin (Steam Game Mode)
+
+- Attach or stop WeMod from the Quick Access Menu; WeMod opens as a second window you reach through the STEAM menu
+- Add or remove the Steam launch option for the running game
+- Create a standalone **WeMod** entry in your Steam library
+- Set how long to wait after the game starts before WeMod opens
+- Health check, debug bundle, and updates for both the plugin and WandLinux
 
 ## Dependencies
 
 ### Runtime
 
-- Linux with Steam and a Proton version that ships wine-mono
-- Python 3.11 or newer (no third-party Python packages)
-- `protontricks-launch` (from [protontricks](https://github.com/Matoking/protontricks)) on `PATH`. Arch: `sudo pacman -S protontricks`
-- `umu-run` (umu-launcher) on `PATH`, only for standalone Proton/umu prefixes (`attach --prefix`). Arch: `umu-launcher`
-- tkinter, only for `wandlinux gui`. Arch: `tk`; Debian/Ubuntu: `python3-tk`; Fedora: `python3-tkinter`
-- A WeMod 11.x build (`WeMod.exe` and `resources/app.asar`) to feed to `wandlinux setup`
+| Dependency | Needed for | Package |
+|---|---|---|
+| Steam and a Proton version that ships wine-mono | everything | |
+| Python 3.11 or newer | everything (no third-party Python packages) | |
+| `protontricks-launch` | Steam games and shortcuts | Arch: `protontricks`; Flatpak: `com.github.Matoking.protontricks` |
+| `umu-run` | standalone prefixes (`attach --prefix`) | Arch: `umu-launcher` |
+| tkinter | `wandlinux gui` | Arch: `tk`; Debian/Ubuntu: `python3-tk`; Fedora: `python3-tkinter` |
+| [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) | the Decky plugin | |
+| A WeMod 11.x build | everything | an extracted folder with `WeMod.exe` and `resources/app.asar`, or the installer `.exe` |
 
 ### Build
 
-Only needed to build a wheel: `setuptools` >= 68 and the `build` Python module.
+| Dependency | Needed for | Package |
+|---|---|---|
+| `setuptools` 68 or newer, `build` | the Python wheel | Arch: `python-setuptools`, `python-build` |
+| Node.js 22, pnpm 9 | the Decky plugin | |
 
 ## Installation
 
-From a release archive or a checkout (installs into `~/.local/bin` and creates a desktop entry, no `pip` needed):
+Download from the [latest release](https://github.com/krakerz/WandLinux/releases/latest):
 
-    ./install.sh                       # or: ./install.sh --prefix DIR --no-desktop
-    wandlinux --version
+| File | What it is |
+|---|---|
+| `wandlinux-v<version>.tar.gz` | Command line tool and desktop app (required) |
+| `wandlinux-decky-v<version>.zip` | Decky plugin for Game Mode (optional, needs the one above) |
 
-To uninstall:
+**1. Install WandLinux**
 
-    ./install.sh --uninstall
+```sh
+tar xzf wandlinux-v*.tar.gz
+cd wandlinux-v*/
+./install.sh
+wandlinux --version
+```
 
-Or install via `pipx` / `pip` from a checkout:
+This installs into `~/.local`, adds a menu entry, and creates `~/.wandlinux`, the short wrapper for Steam launch options. Use `--prefix DIR` for another location (without the `~/.wandlinux` wrapper) or `--no-desktop` to skip the menu entry.
 
-    pipx install .                     # recommended on PEP 668 distros (Arch, Ubuntu, Fedora)
-    python3 -m pip install -e .        # editable dev install
+**2. Set up WeMod (once)**
 
-The GUI's Install tab also offers helpers: link `wandlinux` into
-`~/.local/bin`, copy the `pipx install <repo>` command, or create a desktop
-entry.
+```sh
+wandlinux setup --from-dir /path/to/extracted/wemod   # recommended
+wandlinux setup --installer WeMod-Setup.exe           # best effort
+```
+
+**3. Install the Decky plugin (optional)**
+
+In Decky Loader, turn on Developer Mode, choose **Install Plugin from ZIP** and pick `wandlinux-decky-v<version>.zip`.
+
+**Uninstall:** run `./install.sh --uninstall`. Your WeMod builds and login stay in `~/.local/share/wandlinux`; delete that folder to remove them too. Restore patched games first, see [Undo the changes](#undo-the-changes).
 
 ## Building from source
 
-From a clean clone, with the [build dependencies](#build) installed:
+A clone runs without building:
 
-    python3 -m build --wheel --no-isolation
-    python3 -m pip install dist/wandlinux-*.whl
+```sh
+git clone https://github.com/krakerz/WandLinux.git
+cd WandLinux
+bin/wandlinux --version
+./install.sh            # optional: install it like a release
+```
 
-Run the tests (they use temporary directories and never touch a real prefix):
+Build the release files into `dist/`, with the [build dependencies](#build) installed:
 
-    python3 -m unittest -v
+```sh
+./scripts/package.sh                # runs the tests, then builds both files
+./scripts/package.sh --only linux   # only the tar.gz, no Node.js needed
+```
 
-The suite covers patch, prefix discovery, extract (including a synthetic
-Squirrel installer and zip-slip guard), shared userdata, launch, the auto-quit
-watcher, and the CLI.
+<details>
+<summary>Python wheel, pipx and tests</summary>
+
+```sh
+python3 -m build --wheel --no-isolation    # wheel in dist/
+pipx install .                             # or install the checkout with pipx
+```
+
+`pipx` and `pip` install only the `wandlinux` command, not the menu entry or `~/.wandlinux`.
+
+```sh
+python3 -m unittest discover -s wandlinux/tests
+python3 -m unittest discover -s decky-plugin/tests
+```
+
+The tests use temporary folders and never touch a real prefix.
+
+</details>
 
 ## Usage
 
-Run from the checkout as `bin/wandlinux ...` or `python -m wandlinux ...`.
+### Start WeMod with a game
 
-    wandlinux --version
-    wandlinux <subcommand> --dry-run ...   # print the plan, change nothing
+Run the game once so its Proton prefix exists, then set its Steam **Launch Options** to:
 
-### 1. Prepare the WeMod build (once)
+```
+~/.wandlinux %command%
+```
 
-    wandlinux setup --from-dir /path/to/wemod_bin      # supported
-    wandlinux setup --installer WeMod-Setup.exe        # best effort
+WeMod opens a few seconds after the game starts and closes after it exits. If something goes wrong with WeMod, the game still starts.
 
-`--from-dir` must contain `resources/app.asar` and `WeMod.exe` (11.x) or
-`Wand.exe` (12.x, detected automatically). It is copied to
-`$XDG_DATA_HOME/wandlinux/<wemod|wand>-<version>` (default `~/.local/share/...`,
-e.g. `wand-12.68.0`); `attach`/`steam` use the newest installed build. Use
-`--dir` to change it and `--force` to refresh. `--installer` scans the Squirrel
-installer for the embedded ZIP (EOCD scan), pulls `*-full.nupkg` and extracts
-`lib/net45/*`. It is less tested; prefer `--from-dir`.
+### Attach to a running game
 
-### 2. Two modes
+```sh
+wandlinux attach --auto            # find the running game
+wandlinux attach --appid 1868140   # or name it by Steam AppID
+```
 
-**Mode 2, attach** (game already running in the prefix):
-
-    wandlinux attach --appid 1868140 [--prefix PATH] [--steam-root PATH] \
-        [--no-shared-login] [--no-autoquit] [-- <extra chromium args>]
-
-Discovers the prefix (Steam root + `libraryfolders.vdf`), patches mscorlib,
-links shared login data, and launches WeMod via
-`protontricks-launch --appid N WeMod.exe`. Same prefix means same wineserver,
-so WeMod sees the game.
-
-On Wine/Proton, WeMod's Chromium GPU process fails to start unless the sandbox
-attributes are skipped. `--no-sandbox` is therefore **added automatically** to
-every launch (the printed command shows it):
-
-    wandlinux attach --appid 1868140
-
-Without it the log fills with `GPU process launch failed: error_code=43` and no
-window appears. `--disable-gpu` is optional; pass anything after `--` if you
-want extra Chromium flags:
-
-    wandlinux attach --appid 1868140 -- --disable-gpu
-
-WeMod is closed automatically when the game exits (a detached watcher polls the
-game's cmdline and stops WeMod about 5 s after it disappears). Disable it with
-`--no-autoquit`. The watcher also exits by itself if WeMod is closed first.
-
-**Mode 1, Steam launch option wrapper**: set the game's Launch Options to
-
-    /path/to/WandLinux/bin/wandlinux steam -- %command%
-
-It reads `STEAM_COMPAT_DATA_PATH` and `SteamAppId`/`STEAM_COMPAT_APP_ID`,
-patches the prefix, starts WeMod in the background, then `exec`s the game
-command so Steam keeps tracking it. Only the explicit `steam --` form is
-supported.
-
-If WeMod setup fails, the game still starts (with a warning on stderr). Add
-`--strict` before `--` to abort instead:
-
-    wandlinux steam --strict -- %command%
-
-Manual: `wandlinux patch --appid N` and `wandlinux unpatch --appid N`.
-
-### Auto-quit
-
-`attach` and `steam` start a small detached watchdog
-(`python -m wandlinux.watch`) that closes WeMod a few seconds after the game
-process exits. It finds the game through `appmanifest_<appid>.acf`, waits for
-WeMod to finish starting, and stays idle if the game was never started. Add
-`--no-autoquit` to keep WeMod open after the game closes.
-
-Only the game's own `argv[0]` counts as "running". Steam's `reaper`,
-pressure-vessel helpers and `steam.exe` keep the game path in their command
-lines and outlive the game; matching them would mean WeMod never closes.
-
-### Shared login
-
-By default `<pfx>/drive_c/users/steamuser/AppData/Roaming/WeMod` becomes a
-symlink to `$XDG_DATA_HOME/wandlinux/wemod-userdata`, so you log in once for
-all games. An existing real directory is moved into the shared dir (or kept as
-`WeMod.wandlinux-bak` if the shared dir is already populated). Disable with
-`--no-shared-login`.
-
-### Graphical interface
-
-Run `wandlinux gui`. It opens a window with three tabs:
-
-- **Play** — running/known games and prefixes; launch WeMod, patch/unpatch.
-- **WeMod build** — pick the installed build or an installer `.exe`, run setup.
-- **Install** — link `wandlinux` into `~/.local/bin`, copy the pipx command,
-  create a desktop entry (`Icon=applications-games` from the icon theme).
-
-Jobs run one at a time on a worker thread; output streams into a shared log
-pane.
+`wandlinux gui` and the Decky plugin's **Attach WeMod (2nd Window)** button do the same without a terminal.
 
 ### Non-Steam games
 
-**Steam shortcuts** (a non-Steam game added to Steam) have their own Proton
-prefix and appid, so they work with `attach`. List the appids with
-`protontricks -l`, then:
+A non-Steam game added to Steam has its own AppID, which `protontricks -l` lists:
 
-    wandlinux attach --appid <shortcut appid> --game-exe Game.exe
+```sh
+wandlinux attach --appid <shortcut appid> --game-exe Game.exe
+```
 
-**Standalone Proton/umu prefixes** (for example a shared `~/Games/default`
-prefix) are attached with `--prefix` and no `--appid`:
+For a standalone Proton/umu prefix, start the game first, then attach with the same Proton:
 
-    wandlinux attach --prefix ~/Games/default --game-exe Game.exe
-    wandlinux attach --prefix ~/Games/default --proton ~/.local/share/Steam/compatibilitytools.d/GE-Proton10-1 \
-        --game-exe Game.exe [--gameid umu-12345]
+```sh
+wandlinux attach --prefix ~/Games/default --game-exe Game.exe
+```
 
-- Needs `umu-run` on `PATH`; WeMod is started with `umu-run <WeMod.exe>` and
-  `WINEPREFIX`/`PROTONPATH`/`GAMEID` set.
-- Proton is read from the prefix's `config_info` file; pass `--proton PATH` if
-  it is missing. `--gameid` is optional (umu's default is used otherwise).
-- Run the game first through the same prefix and the same Proton, so WeMod
-  joins its wineserver and can see the game.
-- `--game-exe NAME.exe` enables auto-quit: the watcher looks for a process by
-  that name. Without it WeMod stays open after the game exits. `--game-exe`
-  also works with `--appid` (and with `steam`) for Steam shortcuts.
-- Plain-Wine prefixes (Lutris, Heroic or Bottles using Wine rather than
-  Proton) are not supported.
+Proton is read from the prefix; pass `--proton PATH` if it can't be found. `--game-exe` tells WandLinux which process to watch, so WeMod can close with the game.
 
-### Reversibility
+### Commands
 
-- mscorlib: original saved once as `mscorlib.dll.wandlinux-bak`; `wandlinux
-  unpatch` restores it (it also accepts legacy `*.penguin-bak` backups).
-  Patching is idempotent (skipped if version >= 4.7.2556). To undo the patch:
+| Command | What it does |
+|---|---|
+| `setup` | Prepare the shared WeMod build |
+| `attach` | Patch the prefix and launch WeMod into a running game |
+| `steam -- %command%` | Steam launch wrapper (what `~/.wandlinux` calls) |
+| `patch` / `unpatch` | Patch `mscorlib.dll`, or restore the original |
+| `stop` | Stop running WeMod and WandLinux processes |
+| `diag` | Save an anonymized debug bundle to your home folder |
+| `gui` | Open the desktop app |
 
-      wandlinux unpatch --appid N                 # prefix found via Steam
-      wandlinux unpatch --appid N --prefix PATH   # or point at the prefix directly
+### Options
 
-  Add `--dry-run` to preview. `wandlinux patch --appid N` applies it again.
-- Login data: remove the symlink (`Roaming/WeMod`, or `Roaming/Wand` for 12.x)
-  and move/restore `WeMod.wandlinux-bak` (`Wand.wandlinux-bak`).
-- The shared WeMod dir can simply be deleted.
+| Option | Commands | Effect |
+|---|---|---|
+| `--dry-run` | all except `gui` | Print the plan, change nothing |
+| `--no-shared-login` | `attach`, `steam` | Keep this game's WeMod login separate |
+| `--no-autoquit` | `attach`, `steam` | Keep WeMod open after the game exits |
+| `--game-exe NAME.exe` | `attach`, `steam` | Process to watch for auto-quit |
+| `--dir DIR` | `setup`, `attach`, `steam`, `stop` | WeMod build to use (default: the newest installed) |
+| `--strict` | `steam` | Don't start the game if the WeMod setup fails |
+| `-- <args>` | `attach` | Extra Chromium flags for WeMod |
 
-### Exit codes
+`wandlinux <command> --help` lists the rest. To use options in a Steam launch option, write the wrapper out in full:
 
-0 ok, 1 runtime error, 2 usage error.
+```
+~/.local/bin/wandlinux steam --no-autoquit -- %command%
+```
 
-## The mscorlib note
+<details>
+<summary>Environment variables and files</summary>
 
-WeMod 11.6 reads the PE file version of
-`<prefix>/drive_c/windows/Microsoft.NET/Framework64/v4.0.30319/mscorlib.dll`
-(fallback `.../Framework/...`) and requires >= 4.7.2556. The wine-mono stub
-reports 4.0.30319.1, so WeMod shows a ".NET framework" modal and won't start.
-WandLinux scans for the VS_FIXEDFILEINFO signature (0xFEEF04BD) and rewrites
-the version fields to 4.8.4084.0. File size is unchanged. Proton's wine-mono
-then genuinely hosts the trainer.
+| Variable | Effect |
+|---|---|
+| `WANDLINUX_LAUNCH_DELAY` | Seconds to wait after the game starts before opening WeMod from the launch option (0 to 60, default 5). The Decky slider (0 to 30) saves the same setting as `launch_delay` in `~/.config/wandlinux/config.json`. |
+| `WANDLINUX_KEEP_LAYERS=1` | Don't disable third-party Vulkan layers for WeMod |
 
-## WeMod/Wand 12.x status
+| Path | Content |
+|---|---|
+| `~/.local/share/wandlinux/` | WeMod builds and the shared login |
+| `~/.local/state/wandlinux/` | Logs (`watch-<appid>.log`, `decky-attach.log`) |
 
-12.x builds (`Wand.exe`) are detected and launched, and the same `mscorlib` patch
-lets them past the .NET check. **The window does not render under Proton's Wine
-11.0** (blank white/black, or a splash that never finishes); the same build draws
-correctly under system Wine 11.21 in a plain or copied prefix, so this is a Wine
-limitation, not a WandLinux one. Findings for a future attempt:
+</details>
 
-- Proton's `d3dcompiler_47` makes Chromium compile no shaders; forcing builtin
-  (`d3dcompiler_47=b`, done automatically for 12.x) fixes that step.
-- Proton's Wine 11.0 has EGL off (`win32u` only enables it with `WINE_USE_EGL=1`);
-  without it Wand's window gets no GL pixel format and wined3d falls back to a GDI
-  present. With it the GL errors disappear but the window still stops presenting
-  after Chromium recreates its swapchain.
-- Switching the Proton version (CachyOS, GE, DW, Experimental), disabling the Steam
-  runtime container, Chromium GPU flags and `WINE_D3D_CONFIG` renderers did not help.
-- Try again with a Proton whose Wine is newer than 11.0.
+### Undo the changes
+
+```sh
+wandlinux unpatch --appid N        # Steam game
+wandlinux unpatch --prefix PATH    # standalone prefix
+```
+
+This restores the original `mscorlib.dll`. The shared login is a symlink at `drive_c/users/steamuser/AppData/Roaming/WeMod` inside the prefix; delete the link to detach a game from it.
+
+## Limitations
+
+- **Wand 12.x is not usable yet.** WandLinux detects and launches it, and it passes the .NET check, but its window stays blank under Proton's Wine 11.0. The same build draws correctly under system Wine 11.21, so a Proton based on a newer Wine may fix it.
+- **Plain Wine prefixes are not supported.** Lutris, Heroic and Bottles only work with games that run through Proton.
+- **One game at a time.** Launching WeMod for a game closes any WeMod that is still open.
 
 ## FAQ
 
 **WeMod shows a ".NET framework" message and won't start.**
-The prefix's `mscorlib.dll` still reports the wine-mono stub version. Run `wandlinux attach` (or `patch`) for that prefix; see [The mscorlib note](#the-mscorlib-note).
+The prefix isn't patched, or Proton recreated it. Launch through WandLinux, or run `wandlinux patch --appid N`. WeMod 11.6 needs .NET 4.7.2556 or newer; the patch makes `mscorlib.dll` report 4.8.4084.0.
 
 **No window appears and the log says `GPU process launch failed: error_code=43`.**
-The Chromium sandbox must be skipped under Wine. WandLinux adds `--no-sandbox` to every launch; if you launch WeMod some other way, add it yourself.
+WeMod was started without `--no-sandbox`, which it needs under Wine. WandLinux always adds it, so add it yourself only if you launch WeMod some other way.
 
 **WeMod doesn't close when the game exits.**
-Auto-quit needs to recognise the game process: Steam games are found through their appid; for non-Steam games pass `--game-exe NAME.exe`. `--no-autoquit` turns it off on purpose.
+For non-Steam games, pass `--game-exe NAME.exe` so WandLinux knows which process to watch. You can always close it with `wandlinux stop`.
 
-**Does it work with Lutris, Heroic or Bottles?**
-Only when they use Proton. Plain-Wine prefixes are not supported.
+**WeMod opens too early and the game has trouble loading.**
+Raise the launch delay with the slider in the Decky plugin, or use `WANDLINUX_LAUNCH_DELAY=15 ~/.wandlinux %command%` as the launch option.
 
-**How do I undo everything?**
-See [Reversibility](#reversibility).
+**In Game Mode, the Steam keyboard's Paste button only types `v` into Launch Options.**
+That's a Steam bug. Start the game and use **Inject Launch Option into Game** in the Decky plugin, or paste it in Desktop Mode.
 
-## License
+**How do I report a problem?**
+While the game is running, run `wandlinux diag` or press **Save Debug Bundle** in the Decky plugin, then attach the file to a [GitHub issue](https://github.com/krakerz/WandLinux/issues).
 
-MIT, see [LICENSE](LICENSE).
+## Credits
+
+- [protontricks](https://github.com/Matoking/protontricks) and [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) start WeMod inside the game's prefix
+- [wine-mono](https://github.com/wine-mono/wine-mono) runs WeMod's .NET code
+- [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) hosts the Game Mode plugin, which bundles [marked](https://github.com/markedjs/marked) (MIT)
+
+WandLinux is released under the [MIT License](LICENSE).
 
 ---
 
